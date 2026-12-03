@@ -1449,6 +1449,22 @@ def test_list_types_offers_entries_and_exits_when_the_direction_is_unknown():
     assert _ENTRIES | _EXITS <= _listed("end", "end.terminal", _ports(1))
 
 
+@pytest.mark.parametrize("library_id", ["builtin_basic", "smacna"])
+@pytest.mark.parametrize(
+    ("flow_class", "function"), [("entry", "OutdoorAir"), ("exit", "Discharge"), ("exit", "Supply")]
+)
+def test_equipment_connection_is_available_in_both_directions(library_id, flow_class, function):
+    lib = _load_bundled_registry().get_library(library_id)
+    ports = _ports(1)
+    context = {"flow_class": flow_class, "qualifiers": {"terminal_function": function}}
+    listed = lib.list_types(category="junction", family="end.terminal", connected_ports=ports, classification=context)
+    fitting = lib.get_type("end_equipment_connection")
+    assert fitting in listed
+    request = _junction_request("end", "end.terminal", "Circular", ports)
+    request.context.update(context)
+    assert lib.matches_type(fitting, request)
+
+
 def test_list_types_honours_a_diverging_or_converging_constraint():
     def _one_way(type_id, flow_class):
         return HVACTypeDef(
