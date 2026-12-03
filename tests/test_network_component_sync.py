@@ -385,6 +385,55 @@ def test_repeated_sync_does_not_duplicate_the_primary_component():
     assert components[0].ComponentRole == "Primary"
 
 
+def test_sync_indexes_live_components_for_composition_and_trims(monkeypatch):
+    doc, net_obj, net_proxy = _make_network()
+    net_obj.DefaultLibraryId = "smacna"
+    parser = _ThroughNodeParser()
+
+    def unexpected_scan(self):
+        pytest.fail("Network sync should use its component index")
+
+    monkeypatch.setattr(DuctJunction, "getComponents", unexpected_scan)
+    net_proxy.syncJunctions(parser)
+    junction = net_proxy.collectJunctionObjects()["N0"]
+    primary = net_proxy.collectComponentObjects()[junction.Name][0]
+    primary.ConnectionLengthsJson = json.dumps(
+        [
+            {"edge_key": "A", "segment_end": "end", "length": 2.0},
+            {"edge_key": "B", "segment_end": "start", "length": 2.0},
+        ]
+    )
+
+    inline = DuctComponent.create(doc, "Damper", junction, "Inline", attached_edge_key="B", port_sequence=10)
+    inline.TypeId = "through_damper_generic"
+    inline.LibraryId = "smacna"
+    net_obj.Geometry.addObject(inline)
+
+    def measure(comp, ports, **kwargs):
+        return {(port["edge_key"], port["segment_end"]): 2.0 for port in ports}
+
+    monkeypatch.setattr(junction.Proxy, "_peekConnectionLengths", measure)
+
+    def trim_for_b():
+        net_proxy.aggregateAllConnectionLengths()
+        return next(
+            record["length"] for record in json.loads(junction.ConnectionLengthsJson) if record["edge_key"] == "B"
+        )
+
+    net_proxy.syncJunctions(parser)
+    assert json.loads(inline.LocalPortsJson)[1]["edge_key"] == "B"
+    assert trim_for_b() == 6.0
+
+    net_proxy.removeGeometryObject(inline)
+    assert trim_for_b() == 2.0
+
+    # Restore the group member as FreeCAD undo would, then sync again.
+    doc._objects[inline.Name] = inline
+    net_obj.Geometry.addObject(inline)
+    net_proxy.syncJunctions(parser)
+    assert trim_for_b() == 6.0
+
+
 def _real_ports_json():
     return json.dumps({
         "connected_ports": [

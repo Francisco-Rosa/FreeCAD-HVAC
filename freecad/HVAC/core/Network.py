@@ -939,14 +939,14 @@ class DuctNetwork:
         net.Document.recompute()
         return True
 
-    def removeGeometryObject(self, obj):
+    def removeGeometryObject(self, obj, components=None):
         """Remove a derived geometry object from the Geometry folder and document."""
         net = self.Object
         # A junction owns its DuctComponent children -- deleting one must
         # cascade to delete them too, or they'd be left as orphaned objects
         # with a dangling ParentJunctionName.
         if hvaclib.isDuctJunction(obj) and getattr(obj, "Proxy", None):
-            for comp in list(obj.Proxy.getComponents()):
+            for comp in obj.Proxy.getComponents() if components is None else components:
                 self.removeGeometryObject(comp)
         if (hvaclib.isDuctSegment(obj) or hvaclib.isDuctJunction(obj) or hvaclib.isDuctComponent(obj)) and getattr(
             obj, "Proxy", None
@@ -1698,7 +1698,7 @@ class DuctNetwork:
         # Remove old junctions
         for junction_obj in list(existing_junctions.values()):
             if junction_obj not in live_objs:
-                self.removeGeometryObject(junction_obj)
+                self.removeGeometryObject(junction_obj, components_by_parent.get(junction_obj.Name, ()))
                 changed = True
 
         return changed
@@ -1868,7 +1868,8 @@ class DuctNetwork:
         # Build the ordered chain and write each component's local ports
         # (only the ports that changed are written, and a written property
         # marks its component for recompute by itself).
-        junction_obj.Proxy.composeComponents()
+        components = [primary, *inline_components]
+        junction_obj.Proxy.composeComponents(components)
 
         # A component's geometry depends on its own properties and ports
         # (FreeCAD marks it when either is written) and on its junction's
@@ -1878,7 +1879,7 @@ class DuctNetwork:
         # touching every component on every sync rebuilt the whole network
         # for any edit.
         if rebuild:
-            for comp in junction_obj.Proxy.getComponents():
+            for comp in components:
                 comp.touch()
 
         return changed
@@ -1953,10 +1954,12 @@ class DuctNetwork:
         Run after a recompute so each component's own execute() has had a
         chance to write its own ConnectionLengthsJson first.
         """
+        # Collect the live objects again after sync and recompute may have changed membership.
+        components_by_parent = self.collectComponentObjects()
         for junction_obj in self.collectJunctionObjects().values():
             proxy = getattr(junction_obj, "Proxy", None)
             if proxy is not None and hasattr(proxy, "aggregateConnectionLengths"):
-                proxy.aggregateConnectionLengths()
+                proxy.aggregateConnectionLengths(components_by_parent.get(junction_obj.Name, ()))
 
     def _runDeferredSync(self, force_recompute=False):
         obj = self.Object

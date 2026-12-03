@@ -433,13 +433,13 @@ class DuctJunction:
         )
         return out
 
-    def getPrimaryComponent(self):
-        for c in self.getComponents():
+    def getPrimaryComponent(self, components=None):
+        for c in self.getComponents() if components is None else components:
             if getattr(c, "ComponentRole", "") == "Primary":
                 return c
         return None
 
-    def getPortChains(self):
+    def getPortChains(self, components=None):
         """
         {edge_key: [Inline components]}, each list Primary-outward (i.e.
         PortSequence-ascending) -- the independent chain of Inline devices
@@ -447,14 +447,14 @@ class DuctJunction:
         simply absent from this dict.
         """
         chains = {}
-        for c in self.getComponents():
+        for c in self.getComponents() if components is None else components:
             if getattr(c, "ComponentRole", "") != "Inline":
                 continue
             edge_key = getattr(c, "AttachedEdgeKey", "")
             if edge_key:
                 chains.setdefault(edge_key, []).append(c)
         for lst in chains.values():
-            lst.sort(key=lambda c: int(getattr(c, "PortSequence", 0)))
+            lst.sort(key=lambda c: (int(getattr(c, "PortSequence", 0)), c.Name))
         return chains
 
     def getInlineComponents(self, edge_key=None):
@@ -463,7 +463,7 @@ class DuctJunction:
             return [c for c in self.getComponents() if getattr(c, "ComponentRole", "") == "Inline"]
         return self.getPortChains().get(edge_key, [])
 
-    def composeComponents(self):
+    def composeComponents(self, components=None):
         """
         Work out every child component's local inlet/outlet ports and write
         them to each component's LocalPortsJson. Called once per sync
@@ -504,7 +504,9 @@ class DuctJunction:
         ports_by_edge = {p.get("edge_key"): p for p in ports}
         node_key = getattr(obj, "NodeKey", "")
 
-        primary = self.getPrimaryComponent()
+        # A network sync already knows the surviving children of this junction.
+        components = self.getComponents() if components is None else components
+        primary = self.getPrimaryComponent(components)
         if primary is None or not ports:
             return
 
@@ -514,7 +516,9 @@ class DuctJunction:
         _set_if_changed(primary, "Profile", hvaclib.HVACLibraryService.match_profile_from_ports(ports))
 
         chains = {
-            edge_key: chain for edge_key, chain in self.getPortChains().items() if edge_key in ports_by_edge and chain
+            edge_key: chain
+            for edge_key, chain in self.getPortChains(components).items()
+            if edge_key in ports_by_edge and chain
         }
         if not chains:
             return
@@ -689,7 +693,7 @@ class DuctJunction:
 
         return {(item["edge_key"], item.get("segment_end")): item["length"] for item in records}
 
-    def aggregateConnectionLengths(self):
+    def aggregateConnectionLengths(self, components=None):
         """
         Build the external trim contract (spec: DuctJunction.
         ConnectionLengthsJson is the only network-facing trimming contact),
@@ -703,12 +707,13 @@ class DuctJunction:
           Primary's own reported trim on that port.
         """
         obj = self.Object
-        primary = self.getPrimaryComponent()
+        components = self.getComponents() if components is None else components
+        primary = self.getPrimaryComponent(components)
         if primary is None:
             return
 
         real_edge_keys = set(getattr(obj, "ConnectedEdgeKeys", []) or [])
-        chained_edge_keys = set(self.getPortChains().keys())
+        chained_edge_keys = set(self.getPortChains(components))
 
         try:
             primary_lengths = {
