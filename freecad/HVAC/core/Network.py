@@ -1965,9 +1965,12 @@ class DuctNetwork:
         obj = self.Object
         self._sync_scheduled = False
 
-        if obj is None or obj.Document is None:
+        try:
+            doc = obj.Document if obj is not None else None
+        except ReferenceError:
+            # FreeCAD may delete the document before this timer runs.
             return
-        if self._sync_in_progress:
+        if doc is None or self._sync_in_progress:
             return
 
         self._sync_in_progress = True
@@ -1988,21 +1991,21 @@ class DuctNetwork:
 
                 # Stage 1: Sync segments first to update edge data after document reload
                 self.syncSegments(parser, initial_sync=True)
-                obj.Document.recompute()
+                doc.recompute()
 
                 # Stage 2: Sync junctions/components, so that each component's
                 # execute() writes its own ConnectionLengthsJson
                 self.syncJunctions(parser, initial_sync=True)
                 # Ducts drawn to equipment / custom fitting ports attach to them.
                 self.autoAttach(parser)
-                obj.Document.recompute()
+                doc.recompute()
                 # Aggregate each junction's ConnectionLengthsJson from its
                 # now-computed component chain, for Stage 3 to consume.
                 self.aggregateAllConnectionLengths()
 
                 # Stage 3: Sync segments which consume the junction trim data
                 self.syncSegments(parser, initial_sync=False)
-                obj.Document.recompute()
+                doc.recompute()
 
             else:
                 # Get parser
@@ -2015,7 +2018,7 @@ class DuctNetwork:
                 # Stage 1: Sync segments first to update edge data
                 changed_segments = self.syncSegments(parser, initial_sync=False)
                 if changed_segments or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
 
                 # Stage 2: Sync junctions/components, for creating ports; so
                 # that each component's execute() writes its own
@@ -2024,7 +2027,7 @@ class DuctNetwork:
                 # Ducts drawn to equipment / custom fitting ports attach to them.
                 changed_junctions = self.autoAttach(parser) or changed_junctions
                 if changed_junctions or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
                 # Aggregate each junction's ConnectionLengthsJson from its
                 # now-computed component chain, for Stage 3 to consume.
                 self.aggregateAllConnectionLengths()
@@ -2032,7 +2035,7 @@ class DuctNetwork:
                 # Stage 3: Sync segments which consume the junction trim data
                 changed_segments = self.syncSegments(parser, initial_sync=False)
                 if changed_segments or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
 
             self._initial_sync = False
 

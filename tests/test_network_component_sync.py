@@ -434,6 +434,20 @@ def test_sync_indexes_live_components_for_composition_and_trims(monkeypatch):
     assert trim_for_b() == 6.0
 
 
+def test_queued_sync_ignores_a_closed_document():
+    class DeletedNetwork:
+        @property
+        def Document(self):
+            raise ReferenceError("Document already closed")
+
+    proxy = network_mod.DuctNetwork.__new__(network_mod.DuctNetwork)
+    proxy.Object = DeletedNetwork()
+    proxy._sync_scheduled = True
+    proxy._runDeferredSync()
+
+    assert not proxy._sync_scheduled
+
+
 def _real_ports_json():
     return json.dumps({
         "connected_ports": [
