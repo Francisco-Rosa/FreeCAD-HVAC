@@ -27,6 +27,9 @@ made with an earlier version may need to be rebuilt (see [`CHANGELOG.md`](CHANGE
 
 A sample network is in [`examples/HVAC_network_sample_1.FCStd`](examples/HVAC_network_sample_1.FCStd).
 
+**Create Junction** merges selected route points or junctions into one logical junction. If a selection includes
+both ends of a segment, choose different points so the duct remains connected to two distinct nodes.
+
 ## Features
 
 **Ducts and fittings**

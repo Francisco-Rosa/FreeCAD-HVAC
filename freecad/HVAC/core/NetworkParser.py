@@ -21,18 +21,14 @@
 #                                                                              #
 ################################################################################
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
-import FreeCAD, Part
+import FreeCAD
+import Part
 
 from ..utils import hvaclib
-from ..utils.hvaclib import (
-    isWire,
-    isSketch,
-    vec_to_xyz,
-    nx
-)
+from ..utils.hvaclib import isSketch, isWire, nx, vec_to_xyz
 
 
 @dataclass(frozen=True)
@@ -41,6 +37,7 @@ class EdgeRef:
     obj_name: str
     local_index: int
     tag: str
+
 
 @dataclass
 class JunctionPort:
@@ -85,6 +82,7 @@ class JunctionPort:
     flow_direction: tuple | None = None
     flow_into_junction: bool | None = None
     
+
 @dataclass
 class EdgePair:
     """Represents a connection relationship (collinear or orthogonal)."""
@@ -93,6 +91,7 @@ class EdgePair:
     angle: float
     eccentricity: float
     
+
 @dataclass
 class NodeAnalysis:
     # Reference
@@ -114,6 +113,7 @@ class NodeAnalysis:
     orthogonal_pairs: list[EdgePair]
     is_coplanar: bool
     
+
 @dataclass
 class JunctionAnalysis:
     topology: str
@@ -428,6 +428,23 @@ class DuctNetworkParser:
         """
         self.node_groups_input = list(node_groups or [])
         self._rebuild_analysis_graph_from_groups()
+
+    def find_collapsed_edge(self, node_ids, existing_groups=()):
+        """Find a segment whose two ends would become one node after this merge."""
+        members = set(node_ids)
+        # A new group can join several existing groups through shared points.
+        pending = [set(group) for group in existing_groups]
+        while True:
+            overlapping = [group for group in pending if members & group]
+            if not overlapping:
+                break
+            pending = [group for group in pending if members.isdisjoint(group)]
+            members.update(*overlapping)
+
+        for edge_ref, (start, end) in self.edge_u_v.items():
+            if start != end and start in members and end in members:
+                return edge_ref
+        return None
 
     def _resolve_group_entry_to_geometric_node(self, entry):
         """
@@ -980,7 +997,6 @@ class DuctNetworkParser:
         else:
             return str(self._point_snap_key(self.node_point[geom_node_id]))
         
-    
     def node_key(self, analysis_node_id):
         """
         Return a persistent key for the analysis node.

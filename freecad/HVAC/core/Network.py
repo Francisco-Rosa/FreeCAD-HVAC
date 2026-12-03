@@ -1019,36 +1019,28 @@ class DuctNetwork:
         return topology_objs
 
     def getNodeGroups(self, parser):
-        """
-        Compile node groups from virtual junction objects and the parser's
-        node ID map, plus one group per custom fitting whose ports two or more
-        duct ends sit on (those ends become one junction: see autoAttach).
-        """
+        """Collect valid virtual junction groups and the groups made by custom fittings."""
         from . import _auto_attach
 
+        # Keep the physical port groups when a saved virtual junction conflicts with one.
+        fitting_groups = [
+            ids for ids in _auto_attach.fitting_groups(self._portMatches(parser)).values() if len(ids) >= 2
+        ]
         node_groups = []
-
         node_id_by_key = {parser.geometric_node_key(nid): nid for nid in parser.geometric_nodes()}
-        virtual_objs = self.collectVirtualJunctionObjects()
+        for junction in self.collectVirtualJunctionObjects():
+            ids = sorted({node_id_by_key[key] for key in junction.Proxy.getMemberNodeKeys() if key in node_id_by_key})
+            if len(ids) < 2:
+                continue
+            edge = parser.find_collapsed_edge(ids, node_groups + fitting_groups)
+            if edge is not None:
+                FreeCAD.Console.PrintWarning(
+                    f"HVAC - Skipping virtual junction '{junction.Label}' because it merges both ends of {edge.tag}.\n"
+                )
+                continue
+            node_groups.append(ids)
 
-        for vj in virtual_objs:
-            keys = vj.Proxy.getMemberNodeKeys()
-            ids = []
-
-            for key in keys:
-                nid = node_id_by_key.get(key)
-                if nid is not None:
-                    ids.append(nid)
-
-            ids = sorted(set(ids))
-            if len(ids) >= 2:
-                node_groups.append(ids)
-
-        for ids in _auto_attach.fitting_groups(self._portMatches(parser)).values():
-            if len(ids) >= 2:
-                node_groups.append(list(ids))
-
-        return node_groups
+        return node_groups + fitting_groups
 
     def sourceFeedsAir(self):
         """
