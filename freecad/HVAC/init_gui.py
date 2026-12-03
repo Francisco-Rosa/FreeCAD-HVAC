@@ -24,6 +24,9 @@
 __title__ = "Gui initialization module for HVAC Workbench."
 __author__ = "Francisco Rosa, Manu Varkey"
 
+import sys
+from importlib import import_module
+
 import FreeCAD
 import FreeCADGui as Gui
 from PySide.QtCore import QT_TRANSLATE_NOOP, QTimer
@@ -59,6 +62,8 @@ class HVAC(Gui.Workbench):
 
         self.watchers = []
         self._materials_preloaded = False
+        self._draft_preload_pending = False
+        self._draft_preload_attempted = False
 
         # Groups: network (create, edit, defaults, renumber, analysis);
         # routing; base geometry; component editing; display and selection.
@@ -146,6 +151,28 @@ class HVAC(Gui.Workbench):
             self._materials_preloaded = True
             hvac_materials.get_unassigned_material()
 
+    def _schedule_draft_preload(self):
+        if self._draft_preload_pending or self._draft_preload_attempted or "Draft" in sys.modules:
+            return
+        if hvaclib.activeHVACNetwork() is not None:
+            self._draft_preload_pending = True
+            QTimer.singleShot(500, self._preload_draft)
+
+    def _preload_draft(self):
+        self._draft_preload_pending = False
+        if not self._can_preload_gui() or hvaclib.activeHVACNetwork() is None:
+            return
+        if "Draft" in sys.modules or "DraftWorkbench" not in Gui.listWorkbenches():
+            return
+
+        # DraftTools initializes the working plane and can show the grid.
+        # Let normal workbench activation handle that part of the setup.
+        self._draft_preload_attempted = True
+        try:
+            import_module("Draft")
+        except Exception as exc:
+            FreeCAD.Console.PrintLog(f"HVAC - Draft preloading failed: {exc}\n")
+
     def attachToolbarDropdowns(self):
         from .ui import Toolbar
         from .ui.Command import populate_layer_visibility_menu
@@ -176,6 +203,7 @@ class HVAC(Gui.Workbench):
         except Exception:
             pass
         self.setWatchers()
+        self._schedule_draft_preload()
         
     def setWatchers(self):
         
