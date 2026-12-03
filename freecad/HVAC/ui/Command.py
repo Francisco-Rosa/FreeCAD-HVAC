@@ -1488,15 +1488,13 @@ class CommandAddEquipment:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("AddEquipment.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_AddEquipment', 'Add Equipment'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_AddEquipment',
-                'Add a ready-made unit from the library (an air handling unit, a fan): pick the model, set its sizes '
-                'and position. It comes with its ports and their snap points; a duct drawn to end on a port is '
-                'connected to it automatically',
+            "Pixmap": hvaclib.get_icon_path("AddEquipment.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_AddEquipment", "Add Equipment"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_AddEquipment",
+                "Add a library unit and either enter its centre position or attach one of its ports to a duct end",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1506,7 +1504,13 @@ class CommandAddEquipment:
         from ..core import Equipment
         from ..ui.TaskPanel import TaskPanelAddEquipment
 
-        self.task_panel = TaskPanelAddEquipment(FreeCAD.ActiveDocument, Equipment.library_models())
+        ends = [
+            node
+            for obj in Gui.Selection.getSelection()
+            if (node := Observer.junctionFromSelection(obj)) is not None and node.Topology == "end"
+        ]
+        junction = ends[0] if len(ends) == 1 else None
+        self.task_panel = TaskPanelAddEquipment(FreeCAD.ActiveDocument, Equipment.library_models(), junction)
         Gui.Control.showDialog(self.task_panel)
 
 

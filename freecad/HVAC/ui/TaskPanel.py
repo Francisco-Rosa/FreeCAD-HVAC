@@ -2756,12 +2756,14 @@ class TaskPanelAddEquipment:
     offered; the active network's default library is picked first.
     """
 
-    def __init__(self, doc, models):
+    def __init__(self, doc, models, junction=None):
         self.doc = doc
         self.models = list(models)
         self.created = None
         self._editors = {}
         self._shown = []
+        self._build_input = None
+        self._build = None
 
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle(translate("HVAC_AddEquipment", "Add Equipment"))
@@ -2781,15 +2783,21 @@ class TaskPanelAddEquipment:
         self.fields_form = QtWidgets.QFormLayout(self.fields_box)
         layout.addWidget(self.fields_box)
 
-        place_box = QtWidgets.QGroupBox(translate("HVAC_AddEquipment", "Position of the unit's centre"))
-        place_form = QtWidgets.QFormLayout(place_box)
+        self.placement_combo = QtWidgets.QComboBox()
+        self.placement_combo.addItem(translate("HVAC_AddEquipment", "Place by unit centre"), "centre")
+        self.placement_combo.addItem(translate("HVAC_AddEquipment", "Attach to a duct end"), "attach")
+        layout.addWidget(self.placement_combo)
+        self.place_box = QtWidgets.QGroupBox(translate("HVAC_AddEquipment", "Position of the unit's centre"))
+        place_form = QtWidgets.QFormLayout(self.place_box)
         self.position = []
         for axis in ("X", "Y", "Z"):
             spin = _length_spin_box()
             spin.setSuffix(" mm")
             place_form.addRow(axis + ":", spin)
             self.position.append(spin)
-        layout.addWidget(place_box)
+        layout.addWidget(self.place_box)
+        self.attachment = _EquipmentAttachmentFields(doc, junction)
+        layout.addWidget(self.attachment.form)
 
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
@@ -2799,7 +2807,9 @@ class TaskPanelAddEquipment:
         self._populateLibraries()
         self.library_combo.currentIndexChanged.connect(self._refreshModels)
         self.model_combo.currentIndexChanged.connect(self._showModel)
+        self.placement_combo.currentIndexChanged.connect(self._showPlacement)
         self._refreshModels()
+        self._showPlacement()
 
     def _populateLibraries(self):
         """The libraries that have equipment models, in registry order, starting on the active network's default."""
@@ -2846,20 +2856,25 @@ class TaskPanelAddEquipment:
         while self.fields_form.rowCount():
             self.fields_form.removeRow(0)
         self._editors = {}
+        self._build_input = None
+        self._build = None
         model = self._model()
         self.message.setText("")
         if model is None:
             self.description.setText(translate("HVAC_AddEquipment", "No equipment model in the loaded libraries."))
+            self.attachment.set_ports([])
             return
         self.description.setText(model.description)
         for prop in model.properties:
             if prop.type == "bool":
                 editor = QtWidgets.QCheckBox()
                 editor.setChecked(bool(prop.default))
+                editor.toggled.connect(self._refreshAttachmentPorts)
             elif prop.type == "choice":
                 editor = QtWidgets.QComboBox()
                 editor.addItems(prop.options)
                 editor.setCurrentIndex(max(prop.options.index(str(prop.default)), 0))
+                editor.currentIndexChanged.connect(self._refreshAttachmentPorts)
             else:
                 editor = QtWidgets.QDoubleSpinBox()
                 editor.setRange(prop.minimum, 1.0e6)
@@ -2867,10 +2882,43 @@ class TaskPanelAddEquipment:
                 editor.setSingleStep(50.0 if prop.type == "length" else 10.0)
                 editor.setSuffix({"length": " mm", "pressure": " Pa"}.get(prop.type, ""))
                 editor.setValue(float(prop.default))
+                editor.editingFinished.connect(self._refreshAttachmentPorts)
             if prop.description:
                 editor.setToolTip(prop.description)
             self.fields_form.addRow(prop.label + ":", editor)
             self._editors[prop.name] = editor
+        self._refreshAttachmentPorts()
+
+    def _showPlacement(self):
+        attaching = self.placement_combo.currentData() == "attach"
+        self.place_box.setVisible(not attaching)
+        self.attachment.form.setVisible(attaching)
+        self.message.setText("")
+        self._refreshAttachmentPorts()
+
+    def _refreshAttachmentPorts(self):
+        from ..core import Equipment
+
+        model = self._model()
+        if model is None or self.placement_combo.currentData() != "attach":
+            return
+        values = self.values()
+        if self._build_input == (model, values):
+            return
+        self._build = None
+        self._build_input = None
+        # Port names and functions can change with the model's options.
+        try:
+            build = Equipment.build_model(model, values)
+            ports = [(port["name"], port["name"], port["function"]) for port in build["ports"]]
+        except Exception as error:
+            self.attachment.set_ports([])
+            self.message.setText(str(error))
+            return
+        self._build = build
+        self._build_input = (model, values)
+        self.message.setText("")
+        self.attachment.set_ports(ports)
 
     def values(self):
         """{property name: value} as set in the fields."""
@@ -2890,20 +2938,40 @@ class TaskPanelAddEquipment:
         model = self._model()
         if model is None:
             return True
+        attaching = self.placement_combo.currentData() == "attach"
+        if attaching:
+            self._refreshAttachmentPorts()
+            if self._build is None:
+                return False
+            port_name, junction = self.attachment.selection()
+            if not port_name or junction is None:
+                self.message.setText(translate("HVAC_EquipmentAttachment", "Select an equipment port and a duct end."))
+                return False
+
+        # Build and attach inside one transaction so a failed attachment leaves no new object.
         self.doc.openTransaction("Add Equipment")
+        warnings = []
         try:
-            position = tuple(spin.value() for spin in self.position)
-            self.created = Equipment.create_from_model(self.doc, model, self.values(), position)
+            if attaching:
+                self.created = Equipment.create_from_build(self.doc, model, self._build)
+                port = next(port for port in Equipment.equipment_ports(self.created) if port.PortName == port_name)
+                warnings = Equipment.place_and_connect(self.created, port, junction)
+            else:
+                position = tuple(spin.value() for spin in self.position)
+                self.created = Equipment.create_from_model(self.doc, model, self.values(), position)
+            self.doc.recompute()
         except Exception as e:
             self.doc.abortTransaction()
+            self.created = None
             # Stay open, so the sizes can be corrected.
             self.message.setText(translate("HVAC_AddEquipment", "Not added: {}").format(e))
             return False
         self.doc.commitTransaction()
-        self.doc.recompute()
         Gui.Selection.clearSelection()
         Gui.Selection.addSelection(self.doc.Name, self.created.Name)
         FreeCAD.Console.PrintMessage("HVAC - Added equipment '{}'\n".format(self.created.Label))
+        if warnings:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), self.form.windowTitle(), "\n".join(warnings))
         return True
 
     def reject(self):

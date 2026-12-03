@@ -280,6 +280,11 @@ def create_from_model(doc, model, values=None, position=None):
     defaults; `position` moves the unit. Returns the App::Part; raises
     ValueError when the values are not accepted or the model does not build.
     """
+    return create_from_build(doc, model, build_model(model, values), position)
+
+
+def build_model(model, values=None):
+    """Build the solid and its port descriptions without adding document objects."""
     from ..library import equipment_library
     from ..library.library_api import HVACLibraryAPI
     from ..utils import hvaclib
@@ -296,7 +301,12 @@ def create_from_model(doc, model, values=None, position=None):
     check = HVACLibraryAPI.validate(shape, require_solid=True)
     if not check["valid"] or check["solid_count"] != 1:
         raise ValueError("Equipment model '{}' did not build one valid solid with these sizes".format(model.id))
+    return result
 
+
+def create_from_build(doc, model, result, position=None):
+    """Add the solid and port markers from a prepared model build."""
+    shape = result["shape"]
     part = doc.addObject("App::Part", "Equipment")
     part.Label = model.label
     body = doc.addObject("Part::Feature", "EquipmentBody")
