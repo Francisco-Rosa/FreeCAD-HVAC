@@ -107,6 +107,30 @@ def test_apply_component_appearance_builds_per_face_list_in_declared_layer_order
     assert vobj.ShapeAppearance == [casing_appearance] * 3 + [insulation_appearance] * 2
 
 
+def test_native_counts_render_faces_and_keep_line_only_parts(monkeypatch):
+    class NativeShape:
+        def __init__(self, faces, edges):
+            self.counts = {"Face": faces, "Edge": edges}
+
+        def isNull(self):
+            return False
+
+        def countElement(self, element):
+            return self.counts[element]
+
+    material = FakeMaterial("Galvanized Steel")
+    casing_appearance = object()
+    _patch_view_appearance(monkeypatch, [(material, casing_appearance)])
+    casing = NativeShape(3, 4)
+    marker = NativeShape(0, 1)
+    obj = FakeObj([("casing", casing, material), ("marker", marker, None)])
+    view = FakeViewObject(obj)
+
+    assert appearance_mod.displayed_parts(obj) == [("layer", "casing", casing), ("layer", "marker", marker)]
+    appearance_mod.apply_component_appearance(view)
+    assert view.ShapeAppearance == [casing_appearance] * 3
+
+
 def test_apply_component_appearance_supports_arbitrary_layer_counts(monkeypatch):
     liner_material = FakeMaterial("Perforated Steel")
     absorber_material = FakeMaterial("Mineral Wool")

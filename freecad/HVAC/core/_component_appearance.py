@@ -34,9 +34,8 @@ scene graph:
             obj.ConstructionFeatureIds order]) (see core/_geometry_apply.py).
             Each Layer_<id>_Shape/Feature_<id>_Shape is one of the very
             shapes that compound was built from, so
-            len(Layer_<id>_Shape.Faces)/len(Feature_<id>_Shape.Faces) is
-            the compound's real, exact per-layer/per-feature face
-            partition -- not a guessed or hardcoded split.
+            Counting each layer and feature shape's faces gives the exact
+            face ranges of those parts in the compound.
     Step 2: build one appearance entry per face, walking layers then
             features in those same declared orders -- each layer's own
             faces get its own Layer_<id>_Material's appearance. A feature
@@ -241,23 +240,22 @@ def _has_geometry(shape):
 
 
 def _edge_count(shape):
-    if shape is None:
-        return 0
-    try:
-        if shape.isNull():
-            return 0
-        return len(shape.Edges)
-    except Exception:
-        return 0
+    return _subshape_count(shape, "Edge")
 
 
 def _face_count(shape):
-    if shape is None:
-        return 0
+    return _subshape_count(shape, "Face")
+
+
+def _subshape_count(shape, element):
+    # Counting in FreeCAD avoids creating a Python shape for every face or edge.
     try:
-        if shape.isNull():
+        if shape is None or shape.isNull():
             return 0
-        return len(shape.Faces)
+        try:
+            return shape.countElement(element)
+        except (AttributeError, NotImplementedError):
+            return len(getattr(shape, element + "s"))
     except Exception:
         return 0
 
