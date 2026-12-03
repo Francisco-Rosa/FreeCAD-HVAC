@@ -1,7 +1,12 @@
+import json
 import os
+from threading import get_ident
+from types import SimpleNamespace
+
+import pytest
 
 import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
-
+from freecad.HVAC.library import Library as library_mod
 from freecad.HVAC.library.Library import HVACLibraryRegistry
 
 LIBRARIES_ROOT = os.path.join(os.path.dirname(__file__), "..", "freecad", "HVAC", "libraries")
@@ -12,6 +17,93 @@ def _load_registry():
     reg.set_search_paths([LIBRARIES_ROOT])
     reg.ensure_loaded()
     return reg
+
+
+def _write_library(root, library_id, label):
+    library = root / library_id
+    library.mkdir(parents=True, exist_ok=True)
+    (library / "library.json").write_text(json.dumps({"id": library_id, "label": label}), encoding="utf-8")
+
+
+def test_preload_reads_on_worker_and_publishes_once_on_caller(tmp_path, monkeypatch):
+    _write_library(tmp_path, "example", "Example library")
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "library.json").write_text("{", encoding="utf-8")
+
+    reg = HVACLibraryRegistry()
+    reg.set_search_paths([tmp_path])
+    discover = reg._discover_libraries
+    scan_threads = []
+    warnings = []
+
+    def track_discovery(paths):
+        scan_threads.append(get_ident())
+        return discover(paths)
+
+    monkeypatch.setattr(reg, "_discover_libraries", track_discovery)
+    console = SimpleNamespace(PrintWarning=lambda message: warnings.append((get_ident(), message)))
+    monkeypatch.setattr(library_mod, "FreeCAD", SimpleNamespace(Console=console))
+
+    reg.preload()
+    future = reg._preload_future
+    reg.preload()
+    assert reg._preload_future is future
+    future.result(timeout=5)
+    assert reg.list_libraries() == []
+    assert warnings == []
+
+    reg.ensure_loaded()
+    reg.ensure_loaded()
+    assert reg.get_active_library().id == "example"
+    assert len(scan_threads) == 1 and scan_threads[0] != get_ident()
+    assert len(warnings) == 1 and warnings[0][0] == get_ident()
+    assert "broken" in warnings[0][1]
+
+
+@pytest.mark.parametrize("invalidate", ["search_paths", "reload", "scan_paths"])
+def test_preload_does_not_publish_stale_libraries(tmp_path, invalidate):
+    old_root = tmp_path / "old"
+    _write_library(old_root, "example", "Original")
+    reg = HVACLibraryRegistry()
+    reg.set_search_paths([old_root])
+    reg.preload()
+    reg._preload_future.result(timeout=5)
+
+    if invalidate == "search_paths":
+        new_root = tmp_path / "new"
+        _write_library(new_root, "example", "Updated")
+        reg.set_search_paths([new_root])
+        reg.ensure_loaded()
+    else:
+        _write_library(old_root, "example", "Updated")
+        getattr(reg, invalidate)()
+
+    assert reg.get_active_library().label == "Updated"
+
+
+def test_library_lookup_retries_after_worker_failure(tmp_path, monkeypatch):
+    _write_library(tmp_path, "example", "Example library")
+    reg = HVACLibraryRegistry()
+    reg.set_search_paths([tmp_path])
+    discover = reg._discover_libraries
+    caller_thread = get_ident()
+    scan_threads = []
+
+    def fail_on_worker(paths):
+        thread = get_ident()
+        scan_threads.append(thread)
+        if thread != caller_thread:
+            raise OSError("Library search interrupted")
+        return discover(paths)
+
+    monkeypatch.setattr(reg, "_discover_libraries", fail_on_worker)
+    reg.preload()
+    reg.ensure_loaded()
+
+    assert reg.get_active_library().id == "example"
+    assert len(scan_threads) == 2
+    assert scan_threads[0] != caller_thread and scan_threads[1] == caller_thread
 
 
 def test_all_shipped_libraries_parse_without_error():

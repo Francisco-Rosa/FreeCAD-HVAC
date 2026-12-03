@@ -115,6 +115,7 @@ class HVAC(Gui.Workbench):
 
     def Activated(self):
         """This function is executed whenever the workbench is activated"""
+        hvaclib.HVACLibraryService.preload_libraries()
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench loaded") + "\n")
         self.refreshWatchers()
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench - Watchers set") + "\n")

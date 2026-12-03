@@ -82,11 +82,20 @@ class HVACLibraryService:
     _registry: HVACLibraryRegistry = HVACLibraryRegistry()
 
     @classmethod
-    def _get_registry(cls) -> HVACLibraryRegistry:
+    def _configured_registry(cls) -> HVACLibraryRegistry:
         if not getattr(cls._registry, "_search_paths", None):
             cls._registry.set_search_paths(get_default_library_search_paths())
-        cls._registry.ensure_loaded()
         return cls._registry
+
+    @classmethod
+    def _get_registry(cls) -> HVACLibraryRegistry:
+        registry = cls._configured_registry()
+        registry.ensure_loaded()
+        return registry
+
+    @classmethod
+    def preload_libraries(cls):
+        cls._configured_registry().preload()
 
     @classmethod
     def get_hvac_library_registry(cls) -> HVACLibraryRegistry:
