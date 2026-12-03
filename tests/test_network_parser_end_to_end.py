@@ -10,12 +10,14 @@ including the profile-aware port-position machinery
 (hvaclib.compute_port_position/make_profile_frame) the unit-level tests
 bypass by constructing JunctionPort/NodeAnalysis directly.
 """
+
 from types import SimpleNamespace
 
-import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
-
 import FreeCAD
+import pytest
 
+import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
+from freecad.HVAC.core.Network import DuctNetwork
 from freecad.HVAC.core.NetworkParser import DuctNetworkParser, EdgeRef
 
 
@@ -63,8 +65,10 @@ def _add_edge(parser, name, sp, ep, local_index=0):
 
 def _fake_segment(profile, **section_params):
     return SimpleNamespace(
-        Profile=profile, Attachment="Center",
-        Offset=FreeCAD.Vector(0.0, 0.0, 0.0), ProfileXAxis=FreeCAD.Vector(0.0, 0.0, 0.0),
+        Profile=profile,
+        Attachment="Center",
+        Offset=FreeCAD.Vector(0.0, 0.0, 0.0),
+        ProfileXAxis=FreeCAD.Vector(0.0, 0.0, 0.0),
         Proxy=SimpleNamespace(resolveSourceEdge=lambda: None),
         **section_params,
     )
@@ -87,7 +91,7 @@ def _two_segment_junction_analysis(seg_a, seg_b, point=(0.0, 0.0, 0.0)):
 
 def test_parser_produces_through_straight_for_matching_circular_segments():
     ja = _two_segment_junction_analysis(
-        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=300.0),
+        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=300.0)
     )
     assert ja.topology == "through"
     assert ja.family == "straight"
@@ -97,7 +101,7 @@ def test_parser_produces_through_straight_for_matching_circular_segments():
 
 def test_parser_produces_through_transition_for_differing_circular_segments():
     ja = _two_segment_junction_analysis(
-        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=200.0),
+        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=200.0)
     )
     assert ja.topology == "through"
     assert ja.family == "transition"
@@ -106,13 +110,12 @@ def test_parser_produces_through_transition_for_differing_circular_segments():
     assert ja.flow_class == "contraction"
     assert ja.qualifiers["alignment"] == "concentric"
     assert ja.qualifiers["transition_form"] == "conical"
-    assert ja.derived_values["area_ratio"] == 200.0 ** 2 / 300.0 ** 2
+    assert ja.derived_values["area_ratio"] == 200.0**2 / 300.0**2
 
 
 def test_parser_produces_through_transition_for_differing_profiles():
     ja = _two_segment_junction_analysis(
-        _fake_segment("Circular", Diameter=300.0),
-        _fake_segment("Rectangular", Width=300.0, Height=300.0),
+        _fake_segment("Circular", Diameter=300.0), _fake_segment("Rectangular", Width=300.0, Height=300.0)
     )
     assert ja.family_key == "through.transition"
     assert ja.qualifiers["profile_relation"] == "mixed"
@@ -121,8 +124,7 @@ def test_parser_produces_through_transition_for_differing_profiles():
 
 def test_parser_produces_through_offset_for_same_section_displaced_axes():
     ja = _two_segment_junction_analysis(
-        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=300.0),
-        point=(0.0, 0.0, 0.0),
+        _fake_segment("Circular", Diameter=300.0), _fake_segment("Circular", Diameter=300.0), point=(0.0, 0.0, 0.0)
     )
     # Same-section, zero eccentricity case is covered above (-> straight);
     # this just re-confirms "transition" is never produced when the
@@ -130,3 +132,44 @@ def test_parser_produces_through_offset_for_same_section_displaced_axes():
     # order requirement (transition is checked, and correctly skipped,
     # before straight/offset).
     assert ja.family_key != "through.transition"
+
+
+@pytest.mark.parametrize("members", [[1, 2], [1, 2, 3]])
+def test_find_edge_when_group_contains_both_segment_ends(members):
+    parser = _bare_parser()
+    tag = _add_edge(parser, "A", (0, 0, 0), (1000, 0, 0))
+    _add_edge(parser, "B", (2000, 0, 0), (3000, 0, 0))
+
+    assert parser.find_collapsed_edge(members).tag == tag
+
+
+def test_find_edge_when_merge_connects_its_ends_through_existing_groups():
+    parser = _bare_parser()
+    tag = _add_edge(parser, "A", (0, 0, 0), (1000, 0, 0))
+    _add_edge(parser, "B", (2000, 0, 0), (3000, 0, 0))
+
+    assert parser.find_collapsed_edge([1, 3], [[3, 4], [4, 2]]).tag == tag
+
+
+def test_saved_invalid_virtual_junction_is_skipped_and_valid_group_is_applied(monkeypatch):
+    parser = _bare_parser()
+    _add_edge(parser, "A", (0, 0, 0), (1000, 0, 0))
+    _add_edge(parser, "B", (2000, 0, 0), (3000, 0, 0))
+    network = DuctNetwork.__new__(DuctNetwork)
+
+    def saved_group(label, nodes):
+        keys = [parser.geometric_node_key(node) for node in nodes]
+        return SimpleNamespace(Label=label, Proxy=SimpleNamespace(getMemberNodeKeys=lambda: keys))
+
+    bad = saved_group("Invalid junction", [1, 2])
+    good = saved_group("Valid junction", [2, 3])
+    network.collectVirtualJunctionObjects = lambda: [bad, good]
+    network._portMatches = lambda _: []
+    warnings = []
+    monkeypatch.setattr(FreeCAD.Console, "PrintWarning", warnings.append)
+
+    groups = network.getNodeGroups(parser)
+    assert groups == [[2, 3]]
+    assert len(warnings) == 1 and bad.Label in warnings[0]
+    parser.set_node_groups(groups)
+    assert sorted(parser.node_degree(node) for node in parser.nodes()) == [1, 1, 2]

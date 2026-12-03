@@ -200,7 +200,10 @@ def _terminal_layout(context, kind):
             layout["computed"] = {"FanOutletWidth": width, "FanOutletHeight": height}
         if transition is not None:
             layout.update(
-                body=transition["length"], face=(outlet["profile"], outlet["params"]), face_shift=outlet["offset"]
+                body=transition["length"],
+                face=(outlet["profile"], outlet["params"]),
+                face_shift=outlet["offset"],
+                face_x_axis=outlet["x_axis"],
             )
 
     else:
@@ -246,7 +249,7 @@ def _fan_outlet(context, port):
     The fan outlet: the equipment port the end is connected to (context
     "equipment_port"), laid out on the duct's own axes, as
 
-        {"profile", "params", "offset": (along the duct's width axis, along its height axis)}
+        {"profile", "params", "x_axis", "offset": (along the duct's width axis, along its height axis)}
 
     `offset` is how far the port's centre sits from the duct's centre across
     the duct: an Attachment / Offset on the duct moves the duct, not the
@@ -265,15 +268,22 @@ def _fan_outlet(context, port):
         return None
     axis = api.unit(api.port_direction(port))
     _placement, x_axis, y_axis, _z = api.make_profile_frame(axis, api.port_profile_x_axis(port))
-    # The port's width runs along its marker's X axis: turned across the duct's, swap them.
-    port_x_axis = api.port_profile_x_axis(equipment_port)
-    if profile != "Circular" and port_x_axis is not None and abs(api.unit(port_x_axis).dot(x_axis)) < 0.5:
-        params = dict(params, Width=params["Height"], Height=params["Width"])
+    # Use the same opening with the smallest turn from the duct's width axis.
+    # A quarter turn is just a swap of width and height. Keep the face axis for any remaining turn.
+    face_x_axis = None
+    port_x = api.port_profile_x_axis(equipment_port)
+    if profile != "Circular" and port_x is not None:
+        _, port_x, port_y, _ = api.make_profile_frame(axis, port_x)
+        if abs(port_x.dot(y_axis)) > abs(port_x.dot(x_axis)):
+            params = dict(params, Width=params["Height"], Height=params["Width"])
+            port_x = port_y
+        if abs(port_x.dot(y_axis)) > 1e-6:
+            face_x_axis = port_x if port_x.dot(x_axis) >= 0 else port_x * -1.0
     offset = (0.0, 0.0)
     if equipment_port.get("position") is not None:
         apart = api.vec(equipment_port["position"]) - api.port_position(port)
         offset = (apart.dot(x_axis), apart.dot(y_axis))
-    return {"profile": profile, "params": params, "offset": offset}
+    return {"profile": profile, "params": params, "offset": offset, "x_axis": face_x_axis}
 
 
 def _plane_length(growth_a, growth_b, angle):
@@ -325,7 +335,7 @@ def _fan_transition(props, profile, params, outlet):
     )
     angle = math.radians(min(max(_number(props, "TransitionAngle", 20.0), 5.0), 150.0))
     length = max(_plane_length(*growth[0], angle), _plane_length(*growth[1], angle))
-    if outlet["profile"] != profile:
+    if outlet["profile"] != profile or outlet["x_axis"] is not None:
         length = max(length, 0.5 * max(duct_width, duct_height))
     if length <= _EPS:
         return None
@@ -356,7 +366,8 @@ def _fan_connection_choices(port, duct_profile, outlet, transition):
     if port.get("flow_into_junction") is True:
         return [_FAN_NONE]
     offered = {_FAN_NONE, _FAN_CASING}
-    if transition is not None:
+    # The discharge tables cover transitions with parallel face axes.
+    if transition is not None and (outlet["x_axis"] is None or duct_profile == "Circular"):
         offered.add(_fan_transition_kind(duct_profile, outlet, transition))
     return [choice for choice in _FAN_ORDER if choice in offered]
 
@@ -406,8 +417,12 @@ def _build_terminal(context, kind):
 
     duct_profile, duct_params = _section(api, port)
     _placement, x_axis, y_axis, _z_axis = api.make_profile_frame(axis, api.port_profile_x_axis(port))
+    face_x_axis = layout.get("face_x_axis")
+    if face_x_axis is None:
+        face_x_axis = x_axis
+    face_y_axis = axis.cross(face_x_axis)
 
-    def round_to_match(centre, diameter, other_profile, other):
+    def round_to_match(centre, diameter, other_profile, other, width_axis, height_axis):
         # A round section about to be lofted to a rectangular or oval one:
         # drawn with a corner where each corner of the other section points,
         # in the same order, so the loft pairs them instead of twisting.
@@ -417,7 +432,7 @@ def _build_terminal(context, kind):
             width, height = (width - height, height) if width >= height else (width, height - width)
             if min(width, height) <= 1e-9:
                 return api.make_circular_wire(centre, axis, diameter)
-        return api.make_split_circular_wire(centre, x_axis, y_axis, diameter, width, height)
+        return api.make_split_circular_wire(centre, width_axis, height_axis, diameter, width, height)
 
     shift_x, shift_y = layout["face_shift"]
 
@@ -427,14 +442,16 @@ def _build_terminal(context, kind):
         _profile, grown = _grown_section(face_profile, face_params, offset)
         centre = api.port_position(port) + axis * distance + x_axis * shift_x + y_axis * shift_y
         if for_loft and face_profile == "Circular" and duct_profile in ("Rectangular", "Oval"):
-            return round_to_match(centre, grown["Diameter"], duct_profile, duct_params)
-        return api.make_profile(face_profile, grown, center=centre, direction=axis, profile_x_axis=x_axis)
+            return round_to_match(centre, grown["Diameter"], duct_profile, duct_params, x_axis, y_axis)
+        return api.make_profile(face_profile, grown, center=centre, direction=axis, profile_x_axis=face_x_axis)
 
     def throat_for_loft(offset):
         # The duct section at the throat, as the other end of the loft from the face.
         if duct_profile == "Circular" and face_profile in ("Rectangular", "Oval"):
             diameter = float(duct_params["Diameter"]) + 2.0 * offset
-            return round_to_match(api.port_position(throat), diameter, face_profile, face_params)
+            return round_to_match(
+                api.port_position(throat), diameter, face_profile, face_params, face_x_axis, face_y_axis
+            )
         return api.profile_from_port(throat, offset)
 
     def bellmouth_sections(offset):

@@ -25,6 +25,7 @@ of that network, and sums them up (`equipment_summary`).
 """
 
 import json
+import math
 
 import FreeCAD
 
@@ -280,6 +281,11 @@ def create_from_model(doc, model, values=None, position=None):
     defaults; `position` moves the unit. Returns the App::Part; raises
     ValueError when the values are not accepted or the model does not build.
     """
+    return create_from_build(doc, model, build_model(model, values), position)
+
+
+def build_model(model, values=None):
+    """Build the solid and its port descriptions without adding document objects."""
     from ..library import equipment_library
     from ..library.library_api import HVACLibraryAPI
     from ..utils import hvaclib
@@ -296,7 +302,12 @@ def create_from_model(doc, model, values=None, position=None):
     check = HVACLibraryAPI.validate(shape, require_solid=True)
     if not check["valid"] or check["solid_count"] != 1:
         raise ValueError("Equipment model '{}' did not build one valid solid with these sizes".format(model.id))
+    return result
 
+
+def create_from_build(doc, model, result, position=None):
+    """Add the solid and port markers from a prepared model build."""
+    shape = result["shape"]
     part = doc.addObject("App::Part", "Equipment")
     part.Label = model.label
     body = doc.addObject("Part::Feature", "EquipmentBody")
@@ -403,8 +414,147 @@ def connections_of(equipment):
     return _parse_connections(equipment)
 
 
+def connection_terminal(equipment, connection):
+    """Resolve a saved equipment attachment to its live terminal, if it still exists."""
+    from ..utils import hvaclib
+
+    net = equipment.Document.getObject(connection["network"])
+    if hvaclib.isDuctNetwork(net):
+        junction = net.Proxy.collectJunctionObjects().get(connection["node_key"])
+        if junction is not None and junction.Topology == "end":
+            return junction
+    return None
+
+
 def _write_connections(equipment, connections):
     equipment.Connections = ["{}|{}|{}".format(c["port"], c["network"], c["node_key"]) for c in connections]
+
+
+def _connection_network(equipment, port_marker, junction):
+    """Validate the selected port and terminal and return the owning network."""
+    from ..utils import hvaclib
+    from .Network import DuctNetwork
+
+    if port_marker not in equipment_ports(equipment):
+        raise ValueError("'{}' is not a port marker of equipment '{}'".format(port_marker.Label, equipment.Label))
+    if not hvaclib.isDuctJunction(junction) or getattr(junction, "Topology", "") != "end":
+        raise ValueError("Pick an open duct end (a terminal node) to connect")
+    net = DuctNetwork.getOwnerNetwork(junction)
+    if net is None:
+        raise ValueError("The terminal belongs to no network")
+    return net
+
+
+def _attachment_port(junction):
+    """Use the terminal's existing analysis, which includes curve tangents."""
+    try:
+        ports = json.loads(junction.AnalysisJson)["connected_ports"]
+        if len(ports) == 1 and len(ports[0]["direction"]) == 3:
+            return ports[0]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError("The duct end has no usable port. Sync its network and try again.")
+
+
+def _duct_frame(end, centre=None):
+    """The zero-angle frame at a terminal, with Z pointing from the end into the duct."""
+    from ..utils import hvaclib
+
+    direction = FreeCAD.Vector(*end["direction"])
+    profile_x = end.get("profile_x_axis")
+    width_axis = FreeCAD.Vector(*profile_x) if profile_x is not None else None
+    return hvaclib.make_profile_frame(direction, preferred_x=width_axis, origin=centre)
+
+
+def attachment_rotation(junction, port_marker):
+    """Read the fitted port's angle about the duct axis from its current placement."""
+    _, width, height, _ = _duct_frame(_attachment_port(junction))
+    port_x = port_marker.getGlobalPlacement().Rotation.multVec(FreeCAD.Vector(1, 0, 0))
+    return math.degrees(math.atan2(port_x.dot(height), port_x.dot(width)))
+
+
+def _placement_at_duct(end, centre, model, port_marker, rotation_degrees):
+    """Calculate the model's placement in its parent, with the port at the duct end."""
+    target, _, _, direction = _duct_frame(end, centre)
+    port_world = port_marker.getGlobalPlacement()
+
+    # Step 1: Turn the port about the duct axis through its centre.
+    if rotation_degrees is not None:
+        target.Rotation = FreeCAD.Rotation(direction, rotation_degrees).multiply(target.Rotation)
+    elif str(port_marker.PortProfile) == "Circular":
+        normal = port_world.Rotation.multVec(FreeCAD.Vector(0, 0, 1))
+        target.Rotation = FreeCAD.Rotation(normal, direction).multiply(port_world.Rotation)
+
+    # Step 2: Account for the port's offset on the model and any parent part's placement.
+    model_world = model.getGlobalPlacement()
+    world_to_parent = model.Placement.multiply(model_world.inverse())
+    port_to_model = model_world.inverse().multiply(port_world)
+    return world_to_parent.multiply(target).multiply(port_to_model.inverse())
+
+
+def place_and_connect(equipment, port_marker, junction, *, replacing=None, rotation_degrees=None):
+    """Attach to a duct end, optionally replacing one saved attachment in the caller's transaction."""
+    from .Network import DuctNetwork
+
+    net = _connection_network(equipment, port_marker, junction)
+    if equipment.Document != junction.Document:
+        raise ValueError("Pick equipment and a duct end in the same document")
+    node_key = str(getattr(junction, "NodeKey", ""))
+    if not node_key:
+        raise ValueError("The duct end needs to be synced before connecting equipment")
+
+    # Step 1: Check that the old attachment still exists and that the new pair is free.
+    connections = connections_of(equipment)
+    if replacing is not None and replacing not in connections:
+        raise ValueError("The attachment has changed. Reopen the panel and try again.")
+    current = {"port": port_marker.Name, "network": net.Name, "node_key": node_key}
+    if replacing == current and rotation_degrees is None:
+        return []
+    previous = connection_terminal(equipment, replacing) if replacing is not None else None
+    occupied = connected_port(junction)
+    if occupied is not None and occupied != port_marker:
+        if replacing is None or previous != junction or occupied.Name != replacing["port"]:
+            raise ValueError("This duct end is already connected to another equipment port")
+    remaining = [connection for connection in connections if connection not in (current, replacing)]
+    if any(connection["port"] == port_marker.Name for connection in remaining):
+        raise ValueError("This equipment port is already attached to another duct end")
+
+    # Step 2: Move the unit only if it would leave its other attachments in place.
+    model = model_of(equipment)
+    placement = _placement_at_duct(
+        _attachment_port(junction), junction.CenterPoint, model, port_marker, rotation_degrees
+    )
+    if remaining:
+        if not model.Placement.isSame(placement, 1e-6):
+            raise ValueError("Moving this equipment would disturb another duct attachment")
+    else:
+        model.Placement = placement
+
+    # Step 3: Rebuild the collar after a rotation without resetting the terminal's flow settings.
+    if replacing == current:
+        primary = junction.Proxy.getPrimaryComponent()
+        if primary is not None:
+            primary.touch()
+        net.Proxy.requestSync(force_recompute=True)
+        return []
+
+    # Step 4: Replace the link and let the old terminal pick its normal fitting again.
+    warnings = connect(equipment, port_marker, junction)
+    if replacing is not None:
+        updated = connections_of(equipment)
+        if replacing in updated:
+            _write_connections(equipment, [connection for connection in updated if connection != replacing])
+    if previous is not None and previous != junction and connected_port(previous) is None:
+        primary = previous.Proxy.getPrimaryComponent()
+        if primary is not None and primary.TypeId == CONNECTION_TYPE_ID:
+            primary.TypeId = ""
+        old_net = DuctNetwork.getOwnerNetwork(previous)
+        if old_net == net and previous.FlowBoundary == "Auto":
+            previous.FlowBoundary = "Fixed"
+        if old_net is not None and old_net != net:
+            old_net.Proxy.requestSync(force_recompute=True)
+    net.Proxy.requestSync(force_recompute=True)
+    return warnings
 
 
 def connect(equipment, port_marker, junction):
@@ -418,13 +568,7 @@ def connect(equipment, port_marker, junction):
     from ..utils import hvaclib
     from .Network import DuctNetwork
 
-    if port_marker not in equipment_ports(equipment):
-        raise ValueError("'{}' is not a port marker of equipment '{}'".format(port_marker.Label, equipment.Label))
-    if not hvaclib.isDuctJunction(junction) or getattr(junction, "Topology", "") != "end":
-        raise ValueError("Pick an open duct end (a terminal node) to connect")
-    net = DuctNetwork.getOwnerNetwork(junction)
-    if net is None:
-        raise ValueError("The terminal belongs to no network")
+    net = _connection_network(equipment, port_marker, junction)
     ensure_equipment_port(port_marker)
 
     warnings = []

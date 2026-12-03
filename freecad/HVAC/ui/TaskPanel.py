@@ -31,15 +31,21 @@ import FreeCAD
 import FreeCADGui as Gui
 import Materials
 import MatGui  # registers MatGui::MaterialTreeWidget with Gui.UiLoader -- see MaterialPickerDialog
-from PySide import QtWidgets, QtCore
+from PySide import QtCore, QtWidgets
 from PySide.QtCore import QT_TRANSLATE_NOOP
+
 translate = FreeCAD.Qt.translate
 
-from ..utils import hvaclib
-from ..utils import materials as hvac_materials
 from ..core import _construction_schema
 from ..library.construction import ALL_LAYER_ROLES, role_property_suffix
-from ..ui.Observer import buildPortHighlightCoinNode, TerminalFlowRateObserver, AirflowResultObserver
+from ..ui.Observer import (
+    AirflowResultObserver,
+    TerminalFlowRateObserver,
+    buildPortHighlightCoinNode,
+    junctionFromSelection,
+)
+from ..utils import hvaclib
+from ..utils import materials as hvac_materials
 
 
 class TaskPanelActivate:
@@ -2565,6 +2571,382 @@ def _length_spin_box(value=0.0):
     return box
 
 
+class _JunctionHighlights:
+    """Use the fittings' native colours and selection for a list of candidate junctions."""
+
+    # FreeCAD uses yellow for preselection and green for the actual selection.
+    COLOR_CANDIDATE = (1.0, 0.5, 0.0)
+
+    def __init__(self, doc):
+        self.doc = doc
+        self._highlight_saved = {}
+        self._linked_junctions = {}
+        self._targets = {}
+
+    def show(self, candidates):
+        self.clear()
+        from ..core import _custom_fitting
+
+        for junction in candidates:
+            targets = []
+            try:
+                components = junction.Proxy.getComponents() or []
+            except (AttributeError, RuntimeError):
+                components = []
+            for component in components:
+                shape = getattr(component, "Shape", None)
+                link = _custom_fitting.owned_link(component)
+                if link is not None:
+                    self._linked_junctions[link.Name] = junction
+                target = link if link is not None and (shape is None or shape.isNull()) else component
+                targets.append(target)
+                self._paint(target)
+            self._targets[junction.Name] = targets
+
+    def junction_for_object(self, obj):
+        if obj is None:
+            return None
+        return self._linked_junctions.get(obj.Name) or junctionFromSelection(obj)
+
+    def select(self, junction):
+        """Select the actual fittings in the view, including links used by custom fittings."""
+        Gui.Selection.clearSelection()
+        for obj in self._targets.get(junction.Name) or [junction]:
+            Gui.Selection.addSelection(self.doc.Name, obj.Name)
+
+    def _orangeMaterial(self):
+        material = FreeCAD.Material()
+        material.DiffuseColor = self.COLOR_CANDIDATE
+        material.AmbientColor = tuple(0.5 * c for c in self.COLOR_CANDIDATE)
+        material.EmissiveColor = tuple(0.25 * c for c in self.COLOR_CANDIDATE)
+        return material
+
+    def _paint(self, obj):
+        """Colour one object's view orange, keeping what it had in self._highlight_saved."""
+        view = getattr(obj, "ViewObject", None)
+        if view is None or obj.Name in self._highlight_saved:
+            return
+        saved = {}
+        try:
+            properties = view.PropertiesList
+            if "ShapeAppearance" in properties:
+                saved["ShapeAppearance"] = view.ShapeAppearance
+                view.ShapeAppearance = [self._orangeMaterial()] * max(1, len(view.ShapeAppearance))
+            elif "OverrideMaterial" in properties and "ShapeMaterial" in properties:  # App::Link
+                saved["OverrideMaterial"] = view.OverrideMaterial
+                saved["ShapeMaterial"] = view.ShapeMaterial
+                view.ShapeMaterial = self._orangeMaterial()
+                view.OverrideMaterial = True
+            for name in ("LineColor", "PointColor"):
+                if name in properties:
+                    saved[name] = getattr(view, name)
+                    setattr(view, name, self.COLOR_CANDIDATE)
+        except Exception as e:
+            FreeCAD.Console.PrintWarning("HVAC - could not highlight '{}': {}\n".format(obj.Label, e))
+        self._highlight_saved[obj.Name] = saved
+
+    def clear(self):
+        """Put back the colours the highlighted fittings had."""
+        self._targets.clear()
+        self._linked_junctions.clear()
+        saved_all, self._highlight_saved = self._highlight_saved, {}
+        for name, saved in saved_all.items():
+            try:
+                obj = self.doc.getObject(name)
+            except ReferenceError:
+                return
+            view = getattr(obj, "ViewObject", None) if obj is not None else None
+            if view is None:
+                continue
+            # The override flag last, so a link never shows its override material unset.
+            for prop in sorted(saved, key=lambda key: key == "OverrideMaterial"):
+                try:
+                    setattr(view, prop, saved[prop])
+                except Exception:
+                    pass
+
+
+class _EquipmentAttachmentFields:
+    """The equipment port and duct end fields shared by the attachment panels."""
+
+    def __init__(self, doc, junction=None, *, equipment=None):
+        self.doc = doc
+        self.equipment = equipment
+        self._editing_end = None
+        self._active = False
+        self._selecting = False
+        self._highlights = _JunctionHighlights(doc)
+        self.form = QtWidgets.QGroupBox(translate("HVAC_EquipmentAttachment", "Duct attachment"))
+        self.form.destroyed.connect(self.stop)
+        form = QtWidgets.QFormLayout(self.form)
+        self.port_combo = QtWidgets.QComboBox()
+        self.network_combo = QtWidgets.QComboBox()
+        self.end_list = QtWidgets.QListWidget()
+        self.end_list.setMinimumHeight(90)
+        self.end_list.setToolTip(translate("HVAC_EquipmentAttachment", "Select a duct end here or in the 3D view."))
+        self.rotation = QtWidgets.QDoubleSpinBox()
+        self.rotation.setRange(-180.0, 180.0)
+        self.rotation.setDecimals(1)
+        self.rotation.setSingleStep(5.0)
+        self.rotation.setSuffix("°")
+        self.rotation.setToolTip(
+            translate("HVAC_EquipmentAttachment", "Angle from the aligned position, around the axis into the duct.")
+        )
+        form.addRow(translate("HVAC_EquipmentAttachment", "Equipment port"), self.port_combo)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Network"), self.network_combo)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Duct end"), self.end_list)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Rotation about duct axis"), self.rotation)
+
+        self.network_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a network"))
+        networks = sorted(hvaclib.allHVACNetworks(doc) or [], key=lambda net: (net.Label, net.Name))
+        for net in networks:
+            self.network_combo.addItem(net.Label, net.Name)
+        self.set_ports([])
+        active = hvaclib.activeHVACNetwork()
+        if active is not None and active.Document == doc:
+            self.network_combo.setCurrentIndex(max(self.network_combo.findData(active.Name), 0))
+        elif len(networks) == 1:
+            self.network_combo.setCurrentIndex(1)
+        self.network_combo.currentIndexChanged.connect(self._showEnds)
+        self.port_combo.currentIndexChanged.connect(self._showEnds)
+        self.end_list.itemSelectionChanged.connect(self._selectInView)
+        self._showEnds()
+        if junction is not None:
+            self.set_junction(junction)
+
+    def _availableEnds(self, net):
+        from ..core import Equipment
+
+        own_port = (getattr(self.equipment, "Name", None), self.port_combo.currentData())
+        occupied = {
+            connection["node_key"]: (equipment.Name, connection["port"])
+            for equipment in Equipment.equipment_for_network(net)
+            for connection in Equipment.connections_of(equipment)
+            if connection["network"] == net.Name
+        }
+        return [
+            node
+            for node in net.Proxy.collectJunctionObjects().values()
+            if node.Topology == "end"
+            and (node.Name == self._editing_end or node.NodeKey not in occupied or occupied[node.NodeKey] == own_port)
+        ]
+
+    def _showEnds(self):
+        selected = self._endName()
+        name = self.network_combo.currentData()
+        net = self.doc.getObject(name) if name else None
+        ends = self._availableEnds(net) if hvaclib.isDuctNetwork(net) else []
+        with QtCore.QSignalBlocker(self.end_list):
+            self.end_list.clear()
+            for node in sorted(ends, key=lambda node: (node.Label, node.Name)):
+                item = QtWidgets.QListWidgetItem(node.Label)
+                item.setData(QtCore.Qt.UserRole, node.Name)
+                self.end_list.addItem(item)
+            if not ends:
+                label = "No available duct ends" if name else "Select a network"
+                item = QtWidgets.QListWidgetItem(translate("HVAC_EquipmentAttachment", label))
+                item.setFlags(QtCore.Qt.NoItemFlags)
+                self.end_list.addItem(item)
+            self._selectRow(selected)
+        if self._active:
+            self._highlights.show(ends)
+
+    def set_ports(self, ports):
+        selected = self.port_combo.currentData()
+        with QtCore.QSignalBlocker(self.port_combo):
+            self.port_combo.clear()
+            self.port_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a port"))
+            for key, name, function in ports:
+                self.port_combo.addItem(f"{name} ({function})", key)
+            self.select_port(selected)
+        self._showEnds()
+
+    def select_port(self, name):
+        self.port_combo.setCurrentIndex(max(self.port_combo.findData(name), 0))
+
+    def set_editing_end(self, junction):
+        self._editing_end = getattr(junction, "Name", None)
+        self._showEnds()
+
+    def set_junction(self, junction, *, in_view=True):
+        net = hvaclib.getOwnerNetwork(junction) if junction is not None else None
+        if net is not None:
+            index = self.network_combo.findData(net.Name)
+            if index > 0 and self.network_combo.currentIndex() != index:
+                if junction not in self._availableEnds(net):
+                    return
+                self.network_combo.setCurrentIndex(index)
+        with QtCore.QSignalBlocker(self.end_list):
+            self._selectRow(getattr(junction, "Name", None))
+        if in_view:
+            self._selectInView()
+
+    def _selectRow(self, name):
+        for row in range(self.end_list.count()):
+            if name is not None and self.end_list.item(row).data(QtCore.Qt.UserRole) == name:
+                self.end_list.setCurrentRow(row)
+                return
+        self.end_list.setCurrentRow(-1)
+
+    def _endName(self):
+        items = self.end_list.selectedItems()
+        return items[0].data(QtCore.Qt.UserRole) if items else None
+
+    def selection(self):
+        name = self._endName()
+        return self.port_combo.currentData(), self.doc.getObject(name) if name else None
+
+    def start(self):
+        if self._active:
+            return
+        self._active = True
+        Gui.Selection.addObserver(self)
+        self._showEnds()
+        self._selectInView()
+
+    def stop(self):
+        if self._active:
+            self._active = False
+            try:
+                Gui.Selection.removeObserver(self)
+            finally:
+                self._highlights.clear()
+
+    def _selectInView(self):
+        if not self._active or self._selecting:
+            return
+        _, junction = self.selection()
+        if junction is not None:
+            self._selecting = True
+            try:
+                self._highlights.select(junction)
+            finally:
+                self._selecting = False
+
+    def addSelection(self, doc, obj, sub, point):
+        if not self._active or self._selecting or doc != self.doc.Name:
+            return
+        owner = self.doc.getObject(obj)
+        junction = self._highlights.junction_for_object(owner)
+        if junction is None and owner is not None and sub:
+            junction = self._highlights.junction_for_object(owner.getSubObject(sub, retType=1))
+        if junction is not None and junction.Topology == "end":
+            net = hvaclib.getOwnerNetwork(junction)
+            if net is not None and junction in self._availableEnds(net):
+                self.set_junction(junction, in_view=False)
+
+
+class TaskPanelEquipmentAttachment:
+    """Connect an existing unit or replace one of its current attachments."""
+
+    def __init__(self, equipment, junction=None):
+        from ..core import Equipment
+
+        self.equipment = equipment
+        self.doc = equipment.Document
+        self.form = QtWidgets.QWidget()
+        self.title = translate("HVAC_EditEquipmentAttachment", "Edit Equipment Attachment")
+        self.form.setWindowTitle(self.title)
+        layout = QtWidgets.QVBoxLayout(self.form)
+        layout.addWidget(QtWidgets.QLabel(equipment.Label))
+
+        self.fields = _EquipmentAttachmentFields(self.doc, equipment=equipment)
+        markers = Equipment.equipment_ports(equipment)
+        self.fields.set_ports(
+            (port.Name, port.Label, getattr(port, "EquipmentPortFunction", "SupplyOutlet")) for port in markers
+        )
+        self.attachments = Equipment.connections_of(equipment)
+        self._single_port = markers[0].Name if len(markers) == 1 else None
+        self.current_combo = QtWidgets.QComboBox()
+        layout.addWidget(QtWidgets.QLabel(translate("HVAC_EditEquipmentAttachment", "Attachment")))
+        layout.addWidget(self.current_combo)
+        self.current_combo.addItem(translate("HVAC_EditEquipmentAttachment", "New attachment"))
+        selected = 1 if self.attachments and junction is None else 0
+        for index, connection in enumerate(self.attachments):
+            port = self.doc.getObject(connection["port"])
+            net = self.doc.getObject(connection["network"])
+            end = Equipment.connection_terminal(equipment, connection)
+            label = "{} → {} / {}".format(
+                getattr(port, "Label", connection["port"]),
+                getattr(net, "Label", connection["network"]),
+                getattr(end, "Label", connection["node_key"]),
+            )
+            self.current_combo.addItem(label, index)
+            if end is not None and end == junction:
+                selected = index + 1
+        self.current_combo.setCurrentIndex(selected)
+        self.current_combo.currentIndexChanged.connect(self._selectAttachment)
+        self._selectAttachment()
+        if selected == 0 and junction is not None:
+            self.fields.set_junction(junction)
+
+        layout.addWidget(self.fields.form)
+        self.message = QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        if not markers:
+            self.message.setText(translate("HVAC_EquipmentAttachment", "Add an equipment port with Edit Ports."))
+        layout.addWidget(self.message)
+        layout.addStretch(1)
+        self.fields.start()
+
+    def _selectAttachment(self):
+        from ..core import Equipment
+
+        connection = self._selectedAttachment()
+        junction = Equipment.connection_terminal(self.equipment, connection) if connection is not None else None
+        port_name = connection["port"] if connection is not None else self._single_port
+        marker = self.doc.getObject(port_name) if port_name else None
+        angle = 0.0
+        if junction is not None and marker is not None:
+            try:
+                angle = Equipment.attachment_rotation(junction, marker)
+            except ValueError:
+                pass
+        self.fields.set_editing_end(junction)
+        self.fields.select_port(port_name)
+        self.fields.set_junction(junction)
+        self.fields.rotation.setValue(angle)
+        self._original_angle = self.fields.rotation.value()
+
+    def _selectedAttachment(self):
+        index = self.current_combo.currentData()
+        return self.attachments[index] if index is not None else None
+
+    def accept(self):
+        from ..core import Equipment
+
+        port_name, junction = self.fields.selection()
+        port = self.doc.getObject(port_name) if port_name else None
+        if port is None or junction is None:
+            self.message.setText(translate("HVAC_EquipmentAttachment", "Select an equipment port and a duct end."))
+            return False
+        replacing = self._selectedAttachment()
+        angle = self.fields.rotation.value()
+        if replacing is not None and angle == self._original_angle and replacing["port"] == port_name:
+            if Equipment.connection_terminal(self.equipment, replacing) == junction:
+                angle = None
+        self.fields.stop()
+        self.doc.openTransaction(self.title)
+        try:
+            warnings = Equipment.place_and_connect(
+                self.equipment, port, junction, replacing=replacing, rotation_degrees=angle
+            )
+            self.doc.recompute()
+        except Exception as error:
+            self.doc.abortTransaction()
+            self.message.setText(str(error))
+            self.fields.start()
+            return False
+        self.doc.commitTransaction()
+        if warnings:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), self.title, "\n".join(warnings))
+        return True
+
+    def reject(self):
+        self.fields.stop()
+        return True
+
+
 class TaskPanelAddEquipment:
     """
     Add a library equipment model (an air handling unit, a fan, ...) to the
@@ -2575,12 +2957,14 @@ class TaskPanelAddEquipment:
     offered; the active network's default library is picked first.
     """
 
-    def __init__(self, doc, models):
+    def __init__(self, doc, models, junction=None):
         self.doc = doc
         self.models = list(models)
         self.created = None
         self._editors = {}
         self._shown = []
+        self._build_input = None
+        self._build = None
 
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle(translate("HVAC_AddEquipment", "Add Equipment"))
@@ -2600,15 +2984,21 @@ class TaskPanelAddEquipment:
         self.fields_form = QtWidgets.QFormLayout(self.fields_box)
         layout.addWidget(self.fields_box)
 
-        place_box = QtWidgets.QGroupBox(translate("HVAC_AddEquipment", "Position of the unit's centre"))
-        place_form = QtWidgets.QFormLayout(place_box)
+        self.placement_combo = QtWidgets.QComboBox()
+        self.placement_combo.addItem(translate("HVAC_AddEquipment", "Place by unit centre"), "centre")
+        self.placement_combo.addItem(translate("HVAC_AddEquipment", "Attach to a duct end"), "attach")
+        layout.addWidget(self.placement_combo)
+        self.place_box = QtWidgets.QGroupBox(translate("HVAC_AddEquipment", "Position of the unit's centre"))
+        place_form = QtWidgets.QFormLayout(self.place_box)
         self.position = []
         for axis in ("X", "Y", "Z"):
             spin = _length_spin_box()
             spin.setSuffix(" mm")
             place_form.addRow(axis + ":", spin)
             self.position.append(spin)
-        layout.addWidget(place_box)
+        layout.addWidget(self.place_box)
+        self.attachment = _EquipmentAttachmentFields(doc, junction)
+        layout.addWidget(self.attachment.form)
 
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
@@ -2618,7 +3008,9 @@ class TaskPanelAddEquipment:
         self._populateLibraries()
         self.library_combo.currentIndexChanged.connect(self._refreshModels)
         self.model_combo.currentIndexChanged.connect(self._showModel)
+        self.placement_combo.currentIndexChanged.connect(self._showPlacement)
         self._refreshModels()
+        self._showPlacement()
 
     def _populateLibraries(self):
         """The libraries that have equipment models, in registry order, starting on the active network's default."""
@@ -2665,20 +3057,25 @@ class TaskPanelAddEquipment:
         while self.fields_form.rowCount():
             self.fields_form.removeRow(0)
         self._editors = {}
+        self._build_input = None
+        self._build = None
         model = self._model()
         self.message.setText("")
         if model is None:
             self.description.setText(translate("HVAC_AddEquipment", "No equipment model in the loaded libraries."))
+            self.attachment.set_ports([])
             return
         self.description.setText(model.description)
         for prop in model.properties:
             if prop.type == "bool":
                 editor = QtWidgets.QCheckBox()
                 editor.setChecked(bool(prop.default))
+                editor.toggled.connect(self._refreshAttachmentPorts)
             elif prop.type == "choice":
                 editor = QtWidgets.QComboBox()
                 editor.addItems(prop.options)
                 editor.setCurrentIndex(max(prop.options.index(str(prop.default)), 0))
+                editor.currentIndexChanged.connect(self._refreshAttachmentPorts)
             else:
                 editor = QtWidgets.QDoubleSpinBox()
                 editor.setRange(prop.minimum, 1.0e6)
@@ -2686,10 +3083,47 @@ class TaskPanelAddEquipment:
                 editor.setSingleStep(50.0 if prop.type == "length" else 10.0)
                 editor.setSuffix({"length": " mm", "pressure": " Pa"}.get(prop.type, ""))
                 editor.setValue(float(prop.default))
+                editor.editingFinished.connect(self._refreshAttachmentPorts)
             if prop.description:
                 editor.setToolTip(prop.description)
             self.fields_form.addRow(prop.label + ":", editor)
             self._editors[prop.name] = editor
+        self._refreshAttachmentPorts()
+
+    def _showPlacement(self):
+        attaching = self.placement_combo.currentData() == "attach"
+        self.place_box.setVisible(not attaching)
+        self.attachment.form.setVisible(attaching)
+        self.message.setText("")
+        if attaching:
+            self.attachment.start()
+        else:
+            self.attachment.stop()
+        self._refreshAttachmentPorts()
+
+    def _refreshAttachmentPorts(self):
+        from ..core import Equipment
+
+        model = self._model()
+        if model is None or self.placement_combo.currentData() != "attach":
+            return
+        values = self.values()
+        if self._build_input == (model, values):
+            return
+        self._build = None
+        self._build_input = None
+        # Port names and functions can change with the model's options.
+        try:
+            build = Equipment.build_model(model, values)
+            ports = [(port["name"], port["name"], port["function"]) for port in build["ports"]]
+        except Exception as error:
+            self.attachment.set_ports([])
+            self.message.setText(str(error))
+            return
+        self._build = build
+        self._build_input = (model, values)
+        self.message.setText("")
+        self.attachment.set_ports(ports)
 
     def values(self):
         """{property name: value} as set in the fields."""
@@ -2708,24 +3142,51 @@ class TaskPanelAddEquipment:
 
         model = self._model()
         if model is None:
+            self.attachment.stop()
             return True
+        attaching = self.placement_combo.currentData() == "attach"
+        if attaching:
+            self._refreshAttachmentPorts()
+            if self._build is None:
+                return False
+            port_name, junction = self.attachment.selection()
+            if not port_name or junction is None:
+                self.message.setText(translate("HVAC_EquipmentAttachment", "Select an equipment port and a duct end."))
+                return False
+
+        # Build and attach inside one transaction so a failed attachment leaves no new object.
+        self.attachment.stop()
         self.doc.openTransaction("Add Equipment")
+        warnings = []
         try:
-            position = tuple(spin.value() for spin in self.position)
-            self.created = Equipment.create_from_model(self.doc, model, self.values(), position)
+            if attaching:
+                self.created = Equipment.create_from_build(self.doc, model, self._build)
+                port = next(port for port in Equipment.equipment_ports(self.created) if port.PortName == port_name)
+                warnings = Equipment.place_and_connect(
+                    self.created, port, junction, rotation_degrees=self.attachment.rotation.value()
+                )
+            else:
+                position = tuple(spin.value() for spin in self.position)
+                self.created = Equipment.create_from_model(self.doc, model, self.values(), position)
+            self.doc.recompute()
         except Exception as e:
             self.doc.abortTransaction()
+            self.created = None
             # Stay open, so the sizes can be corrected.
             self.message.setText(translate("HVAC_AddEquipment", "Not added: {}").format(e))
+            if attaching:
+                self.attachment.start()
             return False
         self.doc.commitTransaction()
-        self.doc.recompute()
         Gui.Selection.clearSelection()
         Gui.Selection.addSelection(self.doc.Name, self.created.Name)
         FreeCAD.Console.PrintMessage("HVAC - Added equipment '{}'\n".format(self.created.Label))
+        if warnings:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), self.form.windowTitle(), "\n".join(warnings))
         return True
 
     def reject(self):
+        self.attachment.stop()
         return True
 
 
@@ -2764,10 +3225,6 @@ class TaskPanelPortContainer:
     MODE_ADD = "add"
     MODE_EDIT = "edit"
 
-    # Candidate junction highlight; FreeCAD draws the selection in green and
-    # pre-selection in yellow, so neither is used here.
-    COLOR_CANDIDATE = (1.0, 0.5, 0.0)
-
     def __init__(self, container, kind="equipment"):
         from ..core import Equipment, _custom_fitting
 
@@ -2780,7 +3237,7 @@ class TaskPanelPortContainer:
         self._mode = self.MODE_NONE
         self._marker = None
         self._face = None
-        self._highlight_saved = {}
+        self._junction_highlights = _JunctionHighlights(self.doc)
         self.junction_list = None
 
         self.form = QtWidgets.QWidget()
@@ -2945,15 +3402,10 @@ class TaskPanelPortContainer:
 
     def _selectedJunction(self):
         """The junction picked in the 3D view: the junction itself, or one of its fittings."""
-        from ..utils import hvaclib
-
         for obj in self._selectedObjects():
-            if hvaclib.isDuctJunction(obj):
-                return obj
-            if hvaclib.isDuctComponent(obj):
-                junction = self.doc.getObject(getattr(obj, "ParentJunctionName", "") or "")
-                if junction is not None:
-                    return junction
+            junction = self._junction_highlights.junction_for_object(obj)
+            if junction is not None:
+                return junction
         return None
 
     def _refresh(self, select_name=None):
@@ -3115,7 +3567,7 @@ class TaskPanelPortContainer:
             self.junction_list.addItem(item)
         self.junction_list.blockSignals(False)
         self.use_button.setEnabled(False)
-        self._drawHighlights(candidates)
+        self._junction_highlights.show(candidates)
 
     def _selectJunctionRow(self, junction):
         self.junction_list.blockSignals(True)
@@ -3139,85 +3591,11 @@ class TaskPanelPortContainer:
             return
         self._syncing = True
         try:
-            Gui.Selection.clearSelection()
-            components = []
-            try:
-                components = list(junction.Proxy.getComponents() or [])
-            except Exception:
-                components = []
-            for obj in components or [junction]:
-                Gui.Selection.addSelection(self.doc.Name, obj.Name)
+            self._junction_highlights.select(junction)
             self._selectTreeMarker(None)
             self._setMode(self.MODE_NONE)
         finally:
             self._syncing = False
-
-    def _drawHighlights(self, candidates):
-        """
-        Colour every candidate junction's fittings orange: faces, lines and
-        points of the fitting itself (a custom fitting's link through its
-        override material), so FreeCAD's own pre-selection and selection
-        highlight still show on them. The colours they had are kept and put
-        back by _clearHighlights().
-        """
-        self._clearHighlights()
-        for junction in candidates:
-            try:
-                components = list(junction.Proxy.getComponents() or [])
-            except Exception:
-                components = []
-            for obj in components:
-                target = obj
-                shape = getattr(obj, "Shape", None)
-                if shape is None or shape.isNull():
-                    target = self._custom_fitting.owned_link(obj) or obj
-                self._paint(target)
-
-    def _orangeMaterial(self):
-        material = FreeCAD.Material()
-        material.DiffuseColor = self.COLOR_CANDIDATE
-        material.AmbientColor = tuple(0.5 * c for c in self.COLOR_CANDIDATE)
-        material.EmissiveColor = tuple(0.25 * c for c in self.COLOR_CANDIDATE)
-        return material
-
-    def _paint(self, obj):
-        """Colour one object's view orange, keeping what it had in self._highlight_saved."""
-        view = getattr(obj, "ViewObject", None)
-        if view is None or obj.Name in self._highlight_saved:
-            return
-        saved = {}
-        try:
-            properties = view.PropertiesList
-            if "ShapeAppearance" in properties:
-                saved["ShapeAppearance"] = view.ShapeAppearance
-                view.ShapeAppearance = [self._orangeMaterial()] * max(1, len(view.ShapeAppearance))
-            elif "OverrideMaterial" in properties and "ShapeMaterial" in properties:  # App::Link
-                saved["OverrideMaterial"] = view.OverrideMaterial
-                saved["ShapeMaterial"] = view.ShapeMaterial
-                view.ShapeMaterial = self._orangeMaterial()
-                view.OverrideMaterial = True
-            for name in ("LineColor", "PointColor"):
-                if name in properties:
-                    saved[name] = getattr(view, name)
-                    setattr(view, name, self.COLOR_CANDIDATE)
-        except Exception as e:
-            FreeCAD.Console.PrintWarning("HVAC - could not highlight '{}': {}\n".format(obj.Label, e))
-        self._highlight_saved[obj.Name] = saved
-
-    def _clearHighlights(self):
-        """Put back the colours the highlighted fittings had."""
-        saved_all, self._highlight_saved = self._highlight_saved, {}
-        for name, saved in saved_all.items():
-            obj = self.doc.getObject(name)
-            view = getattr(obj, "ViewObject", None) if obj is not None else None
-            if view is None:
-                continue
-            # The override flag last, so a link never shows its override material unset.
-            for prop in sorted(saved, key=lambda key: key == "OverrideMaterial"):
-                try:
-                    setattr(view, prop, saved[prop])
-                except Exception:
-                    pass
 
     # -- selection observer (FreeCAD calls these) ------------------------------
 
@@ -3347,7 +3725,7 @@ class TaskPanelPortContainer:
             Gui.Selection.removeObserver(self)
         except Exception:
             pass
-        self._clearHighlights()
+        self._junction_highlights.clear()
         for marker in self._ports():
             self._custom_fitting.hide_port(marker)
 

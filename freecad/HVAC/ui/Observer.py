@@ -25,18 +25,21 @@
 
 import json
 import math
+
 import FreeCAD
 import FreeCADGui as Gui
-from freecad.HVAC.core.Segment import DuctSegment
 from pivy import coin
-from PySide import QtWidgets, QtCore, QtGui
+from PySide import QtCore, QtGui, QtWidgets
 from PySide.QtCore import QT_TRANSLATE_NOOP
+
+from freecad.HVAC.core.Segment import DuctSegment
+
 translate = FreeCAD.Qt.translate
 
-from ..utils import hvaclib
-from ..ui import Toolbar
 from ..core import _component_results
 from ..library.construction import ROLE_FLOW_SURFACE, ROLE_STRUCTURAL_SHELL
+from ..ui import Toolbar
+from ..utils import hvaclib
 
 
 class SketchObserver:
@@ -742,6 +745,14 @@ class DuctNetworkGuiEditObserver:
 
     def slotResetEdit(self, vobj):
         self.owner.slotResetEdit(vobj)
+
+
+def junctionFromSelection(obj):
+    """Resolve a junction picked in the tree or through one of its fittings."""
+    if hvaclib.isDuctComponent(obj):
+        parent_name = getattr(obj, "ParentJunctionName", "")
+        obj = obj.Document.getObject(parent_name) if parent_name else None
+    return obj if hvaclib.isDuctJunction(obj) else None
 
 
 class DuctNetworkSelectionObserver:
@@ -2140,6 +2151,7 @@ def buildArrowCoinNodes(lines, size_scale=1.0):
 
     return root
 
+
 def _viewerFacingPlaneFrame(port, scale=2.0, top_extend=0.0):
     """
     Shared geometry for both buildPortHighlightCoinNode and
@@ -2186,6 +2198,7 @@ def _viewerFacingPlaneFrame(port, scale=2.0, top_extend=0.0):
         FreeCAD.Vector(direction) * -1.0, preferred_x, origin
     )
     return origin, x_dir, y_dir, placement, half_w, half_h_bottom, half_h_top
+
 
 def buildPortHighlightCoinNode(port, color=(0.2, 0.6, 1.0), transparency=0.5, scale=2.0, top_extend=0.0):
     """
@@ -2256,6 +2269,7 @@ def buildPortHighlightCoinNode(port, color=(0.2, 0.6, 1.0), transparency=0.5, sc
 
     return root
 
+
 def buildSegmentOverlayCoinNode(position, direction, profile_x_axis, width, height, depth, color, transparency):
     """
     Build one Coin node: a solid box encapsulating a duct segment's own
@@ -2303,6 +2317,7 @@ def buildSegmentOverlayCoinNode(position, direction, profile_x_axis, width, heig
 # default font isn't necessarily this exact width), good enough to keep
 # long strings from visibly overflowing the plane.
 MONOSPACE_CHAR_WIDTH_RATIO = 0.6
+
 
 def _labelVariantAxes(x_dir, y_dir, variant):
     """
@@ -2520,6 +2535,7 @@ def buildFlowRateLabelCoinNode(port, text, color, row_index=0, scale=2.0, top_ex
         orienter.add(switch, x_dir, y_dir)
     return root
 
+
 def buildTerminalFlowArrowCoinNode(
     origin, direction, flow_into_junction, offset_mm, length_mm, color, transparency=0.0,
 ):
@@ -2612,6 +2628,7 @@ def buildTerminalFlowArrowCoinNode(
     root.addChild(shaft_sep)
 
     return root
+
 
 def iter_line_segments_from_shape(obj, tol=1e-9):
     """

@@ -16,14 +16,7 @@
     "priority": 59
   },
   "constraints": {
-    "degree": 1,
-    "qualifiers": {
-      "terminal_function": {
-        "enum": [
-          "Source"
-        ]
-      }
-    }
+    "degree": 1
   },
   "properties": [
     {
@@ -50,7 +43,7 @@
       "name": "FanConnection",
       "prop_type": "App::PropertyEnumeration",
       "group": "Parameters",
-      "description": "How the duct leaves the unit's fan, for its system-effect loss. Only the choices that suit the connection are offered: None alone until the end is on an equipment port that discharges into the duct; a transition only where the outlet and the duct differ (sides straight or asymmetric when one side changes, pyramidal when both do or the shape changes). The transition choices also shape the transition drawn from the fan outlet to the duct",
+      "description": "How the duct leaves the unit's fan, for its system-effect loss. Only the choices that suit the connection are offered: None alone until the end is on an equipment port that discharges into the duct; a transition only where the outlet and the duct differ and the fitting matches a discharge table (sides straight or asymmetric when one side changes, pyramidal when both do or the shape changes). The transition choices also shape the transition drawn from the fan outlet to the duct",
       "default": "None",
       "validation": {
         "enum": [
@@ -68,7 +61,7 @@
       "name": "FanOutletWidth",
       "prop_type": "App::PropertyLength",
       "group": "Parameters",
-      "description": "Width of the fan outlet, read from the equipment port the duct end is connected to (a round port gives its diameter). 0 while the end is on no equipment port",
+      "description": "Width of the connected equipment port (diameter for a round port). 0 when the duct end is unattached",
       "default": 0.0,
       "editor_mode": 1,
       "validation": {
@@ -79,7 +72,7 @@
       "name": "FanOutletHeight",
       "prop_type": "App::PropertyLength",
       "group": "Parameters",
-      "description": "Height of the fan outlet, read from the equipment port the duct end is connected to (a round port gives its diameter). 0 while the end is on no equipment port",
+      "description": "Height of the connected equipment port (diameter for a round port). 0 when the duct end is unattached",
       "default": 0.0,
       "editor_mode": 1,
       "validation": {

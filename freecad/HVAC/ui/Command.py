@@ -26,20 +26,21 @@
 import traceback
 
 import FreeCAD
-import Part
 import FreeCADGui as Gui
-from PySide import QtWidgets, QtCore, QtGui
+import Part
+from PySide import QtCore, QtGui, QtWidgets
 from PySide.QtCore import QT_TRANSLATE_NOOP
+
 translate = FreeCAD.Qt.translate
 
-from ..utils import hvaclib
 from ..core import Network
+from ..utils import hvaclib
 from . import Observer
-
 
 #=================================================
 # Helper functions
 #=================================================
+
 
 def createSketchInteractive(net):
     """
@@ -65,6 +66,7 @@ def createSketchInteractive(net):
     net.Proxy.hideAllJunctionGeometry()
     Gui.runCommand("Sketcher_NewSketch")
     
+
 def createDraftLineInteractive(net, linetype='Line'):
     """
     Open the standard Draft Line command and, after the user exits the tool,
@@ -197,102 +199,70 @@ class CommandCreateVirtualJunction:
         return {
             "Pixmap": hvaclib.get_icon_path("CreateVirtJunction.svg"),
             "MenuText": "Create Junction",
-            "ToolTip": "Create a virtual junction from the selected base points/ junctions",
+            "ToolTip": "Merge selected route points or junctions into one logical junction",
         }
 
     def IsActive(self):
         return FreeCAD.ActiveDocument is not None and hvaclib.activeHVACNetwork() is not None
-            
-    def _GetSelectedPoints(self, parser):
-        
-        from ..core.Network import DuctNetwork, DuctJunction
-        
-        # Get selection extended including points
-        sels = Gui.Selection.getSelectionEx()
-        if not sels:
-            FreeCAD.Console.PrintWarning("HVAC - Select two or more base points.\n")
-            return
-        
-        points = set()
-        
-        for sel in sels:
-            if sel.Object is None:
-                return None
-        
-            # Case 1: Base point selected
-            if DuctNetwork.isBaseObject(sel.Object):
-                # Find point in selection
-                point = None
-                for sub in list(getattr(sel, "SubObjects", []) or []):
-                    if hasattr(sub, "Point"):
-                        point = sub.Point
-                        break
-                    if hasattr(sub, "Vertexes") and len(sub.Vertexes) == 1:
-                        point = sub.Vertexes[0].Point
-                        break
-                if point:
-                    points.add(hvaclib.vec_to_xyz(point))
 
-            # Case 2: Terminal Junction selected (e.g. from the tree view,
-            # where the logical DuctJunction node is still selectable even
-            # though it has no shape of its own)
-            if hvaclib.isDuctJunction(sel.Object):
-                ana_nid = sel.Object.NodeId
-                geo_points = parser.node_group_members_xyz(ana_nid)
+    def _GetSelectedPoints(self, net, parser):
+        points = set()
+        for selection in Gui.Selection.getSelectionEx():
+            obj = selection.Object
+            if obj in net.Base.OutList:
+                # A single sketch or wire selection can contain several vertices.
+                for sub in selection.SubObjects:
+                    if hasattr(sub, "Point"):
+                        points.add(hvaclib.vec_to_xyz(sub.Point))
+                    elif len(getattr(sub, "Vertexes", ())) == 1:
+                        points.add(hvaclib.vec_to_xyz(sub.Vertexes[0].Point))
+                continue
+
+            junction = Observer.junctionFromSelection(obj)
+            if junction is not None and Network.DuctNetwork.getOwnerNetwork(junction) == net:
+                geo_points = parser.node_group_members_xyz(junction.NodeId)
                 if geo_points:
                     points.add(geo_points[0])
-
-            # Case 3: A junction's fitting geometry selected in the 3D view.
-            # DuctJunction itself is purely logical and has no Shape (see
-            # Junction.py), so the only thing a user can actually click on
-            # at a junction is one of its DuctComponent fittings -- resolve
-            # back to the owning junction via ParentJunctionName.
-            if hvaclib.isDuctComponent(sel.Object):
-                doc = sel.Object.Document
-                parent_name = getattr(sel.Object, "ParentJunctionName", "")
-                parent_junction = doc.getObject(parent_name) if parent_name else None
-                if parent_junction is not None and hvaclib.isDuctJunction(parent_junction):
-                    ana_nid = parent_junction.NodeId
-                    geo_points = parser.node_group_members_xyz(ana_nid)
-                    if geo_points:
-                        points.add(geo_points[0])
 
         return list(points)
 
     def Activated(self):
-        from ..core.Network import DuctNetwork, DuctJunctionVirtual
-        
-        # Get active network
         net = hvaclib.activeHVACNetwork()
         if net is None:
             FreeCAD.Console.PrintWarning("HVAC - No active duct network.\n")
             return
-            
-        # Get parser from network object
-        parser = net.Proxy.getParser()
 
-        # Get selected points
-        selected_points = self._GetSelectedPoints(parser)
-        # Get quantised nodemap from parser
-        geo_node_map = {key: item for (key, item) in parser.geometric_node_point_map().items()}
-        # Find nodekeys from nodemap
-        member_keys = []
+        # Step 1: Match the selected points to the route nodes.
+        parser = net.Proxy.getParser()
+        selected_points = self._GetSelectedPoints(net, parser)
+        member_ids = []
         member_points = []
-        for id, point in geo_node_map.items():
+        for node_id, point in parser.geometric_node_point_map().items():
             if hvaclib.vec_in_list(point, selected_points) and not hvaclib.vec_in_list(point, member_points):
-                key = parser.geometric_node_key(id)
-                member_keys.append(key)
+                member_ids.append(node_id)
                 member_points.append(point)
-        
-        if len(member_keys) < 2:
+
+        if len(member_ids) < 2:
             FreeCAD.Console.PrintWarning("HVAC - Select at least two valid base points.\n")
             return
 
-        # Reject overlap with existing virtual junction definitions
+        # Step 2: Check the merge before writing a virtual junction to the document.
+        if parser.find_collapsed_edge(member_ids, parser.node_groups_input) is not None:
+            QtWidgets.QMessageBox.warning(
+                Gui.getMainWindow(),
+                translate("HVAC_CreateVirtualJunction", "Create Junction"),
+                translate(
+                    "HVAC_CreateVirtualJunction",
+                    "This junction would merge both ends of the same duct segment. Select different points.",
+                ),
+            )
+            return
+
+        member_keys = [parser.geometric_node_key(node_id) for node_id in member_ids]
         used = set()
         for vj in net.Proxy.collectVirtualJunctionObjects():
             used.update(vj.Proxy.getMemberNodeKeys())
-            
+
         overlap = used.intersection(member_keys)
         if overlap:
             FreeCAD.Console.PrintWarning(
@@ -301,8 +271,8 @@ class CommandCreateVirtualJunction:
                 )
             )
             return
-        
-        # Create virtual junction
+
+        # Step 3: Save the valid group and sync the network.
         doc = net.Document
         doc.openTransaction("Create Virtual Junction")
         try:
@@ -312,8 +282,8 @@ class CommandCreateVirtualJunction:
         except Exception:
             doc.abortTransaction()
             raise
-            
-            
+
+
 class CommandEditBaseObject:
     """Edit base object of selected duct."""
 
@@ -531,7 +501,6 @@ class CommandReverseGeometryDirection:
                 # Add valid geometry index to the list.
                 visible_geo_indices.append(geo_index)
     
-
             # Edit-mode sketcher edge mapping.
             if in_edit:
                 edge_to_geo = {
@@ -637,7 +606,6 @@ class CommandReverseGeometryDirection:
     
         return result
     
-    
     def _get_draft_objects(self):
             """Return list of unique selected Draft wire/line objects."""
             seen = set()
@@ -648,7 +616,6 @@ class CommandReverseGeometryDirection:
                     seen.add(obj.Name)
                     result.append(obj)
             return result
-    
     
     def _reversed_sketch_geometry(self, geo):
         """
@@ -734,7 +701,6 @@ class CommandReverseGeometryDirection:
     
         if changed:
             sketch.Constraints = constraints
-    
     
     def _reverse_draft_object_direction(self, obj):
         """
@@ -1522,15 +1488,13 @@ class CommandAddEquipment:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("AddEquipment.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_AddEquipment', 'Add Equipment'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_AddEquipment',
-                'Add a ready-made unit from the library (an air handling unit, a fan): pick the model, set its sizes '
-                'and position. It comes with its ports and their snap points; a duct drawn to end on a port is '
-                'connected to it automatically',
+            "Pixmap": hvaclib.get_icon_path("AddEquipment.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_AddEquipment", "Add Equipment"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_AddEquipment",
+                "Add a library unit and either enter its centre position or attach one of its ports to a duct end",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1540,8 +1504,46 @@ class CommandAddEquipment:
         from ..core import Equipment
         from ..ui.TaskPanel import TaskPanelAddEquipment
 
-        self.task_panel = TaskPanelAddEquipment(FreeCAD.ActiveDocument, Equipment.library_models())
+        ends = [
+            node
+            for obj in Gui.Selection.getSelection()
+            if (node := Observer.junctionFromSelection(obj)) is not None and node.Topology == "end"
+        ]
+        junction = ends[0] if len(ends) == 1 else None
+        self.task_panel = TaskPanelAddEquipment(FreeCAD.ActiveDocument, Equipment.library_models(), junction)
         Gui.Control.showDialog(self.task_panel)
+
+
+def _equipment_from_selection(obj):
+    """Resolve the equipment object, its model, or geometry picked inside the model."""
+    from ..core import Equipment
+
+    model_parts = []
+    part = obj
+    while part is not None:
+        if Equipment.is_equipment(part):
+            return part
+        if part.TypeId == "App::Part":
+            model_parts.append(part)
+        part = part.getParentGeoFeatureGroup() if hasattr(part, "getParentGeoFeatureGroup") else None
+    if model_parts:
+        for equipment in obj.Document.Objects:
+            if Equipment.is_equipment(equipment) and Equipment.model_of(equipment) in model_parts:
+                return equipment
+    return None
+
+
+def _equipment_attachment_selection():
+    """Find a selected unit and, when picked with it, an open end to prefill."""
+    selected = Gui.Selection.getSelection()
+    if len(selected) == 1:
+        return _equipment_from_selection(selected[0]), None
+    if len(selected) == 2:
+        for obj, other in (selected, selected[::-1]):
+            junction = Observer.junctionFromSelection(other)
+            if junction is not None and junction.Topology == "end":
+                return _equipment_from_selection(obj), junction
+    return None, None
 
 
 class CommandCreateCustomFitting:
@@ -1642,6 +1644,38 @@ class CommandEditPorts:
             return
         self.task_panel = TaskPanelPortContainer(part, kind=kind)
         Gui.Control.showDialog(self.task_panel)
+
+
+class CommandEditEquipmentAttachment:
+    """Attach equipment to a duct end or edit a saved attachment."""
+
+    def __init__(self):
+        self.task_panel = None
+
+    def GetResources(self):
+        return {
+            "Pixmap": hvaclib.get_icon_path("EditPlacement.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditEquipmentAttachment", "Edit Equipment Attachment"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditEquipmentAttachment",
+                "Attach equipment to a duct end, or change the ports or rotation of an existing attachment",
+            ),
+            "CmdType": "ForEdit",
+        }
+
+    def IsActive(self):
+        if FreeCAD.ActiveDocument is None or Gui.Control.activeDialog():
+            return False
+        equipment, _ = _equipment_attachment_selection()
+        return equipment is not None
+
+    def Activated(self):
+        from .TaskPanel import TaskPanelEquipmentAttachment
+
+        equipment, junction = _equipment_attachment_selection()
+        if equipment is not None:
+            self.task_panel = TaskPanelEquipmentAttachment(equipment, junction)
+            Gui.Control.showDialog(self.task_panel)
 
 
 class CommandLayerVisibility:
@@ -1819,4 +1853,5 @@ if FreeCAD.GuiUp:
     FreeCAD.Gui.addCommand('HVAC_LayerVisibility', CommandLayerVisibility())
     FreeCAD.Gui.addCommand('HVAC_CreateCustomFitting', CommandCreateCustomFitting())
     FreeCAD.Gui.addCommand('HVAC_EditPorts', CommandEditPorts())
+    FreeCAD.Gui.addCommand("HVAC_EditEquipmentAttachment", CommandEditEquipmentAttachment())
     FreeCAD.Gui.addCommand('HVAC_ReloadLibraries', CommandReloadHVACLibraries())  # Debug method
