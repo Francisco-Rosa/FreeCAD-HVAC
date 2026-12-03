@@ -21,7 +21,7 @@ made with an earlier version may need to be rebuilt (see [`CHANGELOG.md`](CHANGE
    **Create Custom Equipment** and **Create Custom Fitting** add ports to your own models. A duct drawn to end on
    a port connects to it. For an existing unit, select it and use **Edit Equipment Attachment** under **Edit Tools**.
    Choose **New attachment** or select a saved attachment to edit. Pick an orange duct end in the 3D view or by name
-   in the list.
+   in the list. When attaching, set **Rotation about duct axis** to turn the unit around the connected port.
 6. Set the design flow at each terminal, then run **Calculate Airflow** and **Size Ducts**. Results show in the 3D
    view and in tables you can export to a spreadsheet.
 7. **Export IFC** writes the networks to an IFC4 file for other BIM tools. Set a network's `Level` to a BIM

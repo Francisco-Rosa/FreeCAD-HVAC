@@ -121,6 +121,16 @@ def test_equipment_of_marker_finds_the_owning_equipment():
     assert eq.equipment_of_marker(stray) is None
 
 
+def test_attachment_rotation_is_read_relative_to_the_duct_frame(monkeypatch):
+    vec = eq.FreeCAD.Vector
+    junction = _Obj(AnalysisJson='{"connected_ports":[{"direction":[1,0,0]}]}')
+    monkeypatch.setattr(eq, "_duct_frame", lambda end: (None, vec(0, 1, 0), vec(0, 0, 1), vec(1, 0, 0)))
+    placement = _Obj(Rotation=_Obj(multVec=lambda _: vec(0, 1, -1)))
+    marker = _Obj(getGlobalPlacement=lambda: placement)
+
+    assert eq.attachment_rotation(junction, marker) == pytest.approx(-45.0)
+
+
 def test_place_and_connect_uses_the_route_point_and_tangent(monkeypatch):
     doc = object()
     model = _Obj(Placement="original")
@@ -142,8 +152,8 @@ def test_place_and_connect_uses_the_route_point_and_tangent(monkeypatch):
         return ["System mismatch"]
 
     monkeypatch.setattr(eq, "connect", connect)
-    assert eq.place_and_connect(equipment, marker, junction) == ["System mismatch"]
-    placement.assert_called_once_with(end, junction.CenterPoint, model, marker)
+    assert eq.place_and_connect(equipment, marker, junction, rotation_degrees=30.0) == ["System mismatch"]
+    placement.assert_called_once_with(end, junction.CenterPoint, model, marker, 30.0)
     net.Proxy.requestSync.assert_called_once_with(force_recompute=True)
 
 
@@ -224,3 +234,35 @@ def test_replacing_attachment_can_keep_another_attachment_if_placement_matches(m
     assert equipment.Connections == ["P2|Other|N2", "P3|Network|N1"]
     assert equipment.Placement is original
     original.isSame.assert_called_once_with("candidate placement", 1e-6)
+
+
+def test_rotating_an_existing_attachment_rebuilds_the_collar_without_reconnecting(monkeypatch):
+    doc = object()
+    equipment = _Obj(Document=doc, Connections=["P1|Network|N1"], Placement="original")
+    marker = _marker("P1", "Discharge")
+    primary = _Obj(touch=Mock())
+    junction = _Obj(
+        Document=doc,
+        NodeKey="N1",
+        CenterPoint=(500, 0, 0),
+        AnalysisJson='{"connected_ports":[{"direction":[1,0,0]}]}',
+        Proxy=_Obj(getPrimaryComponent=lambda: primary),
+    )
+    net = _Obj(Name="Network", Proxy=_Obj(requestSync=Mock()))
+    monkeypatch.setattr(eq, "_connection_network", lambda *_: net)
+    monkeypatch.setattr(eq, "connection_terminal", lambda *_: junction)
+    monkeypatch.setattr(eq, "connected_port", lambda _: marker)
+    placement = Mock(return_value="rotated")
+    monkeypatch.setattr(eq, "_placement_at_duct", placement)
+    monkeypatch.setattr(eq, "connect", Mock())
+    existing = eq.connections_of(equipment)[0]
+
+    assert eq.place_and_connect(equipment, marker, junction, replacing=existing) == []
+    assert equipment.Placement == "original"
+    placement.assert_not_called()
+    assert eq.place_and_connect(equipment, marker, junction, replacing=existing, rotation_degrees=45.0) == []
+    assert equipment.Placement == "rotated"
+    assert equipment.Connections == ["P1|Network|N1"]
+    eq.connect.assert_not_called()
+    primary.touch.assert_called_once_with()
+    net.Proxy.requestSync.assert_called_once_with(force_recompute=True)

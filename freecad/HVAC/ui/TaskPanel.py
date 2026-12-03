@@ -2684,9 +2684,18 @@ class _EquipmentAttachmentFields:
         self.end_list = QtWidgets.QListWidget()
         self.end_list.setMinimumHeight(90)
         self.end_list.setToolTip(translate("HVAC_EquipmentAttachment", "Select a duct end here or in the 3D view."))
+        self.rotation = QtWidgets.QDoubleSpinBox()
+        self.rotation.setRange(-180.0, 180.0)
+        self.rotation.setDecimals(1)
+        self.rotation.setSingleStep(5.0)
+        self.rotation.setSuffix("°")
+        self.rotation.setToolTip(
+            translate("HVAC_EquipmentAttachment", "Angle from the aligned position, around the axis into the duct.")
+        )
         form.addRow(translate("HVAC_EquipmentAttachment", "Equipment port"), self.port_combo)
         form.addRow(translate("HVAC_EquipmentAttachment", "Network"), self.network_combo)
         form.addRow(translate("HVAC_EquipmentAttachment", "Duct end"), self.end_list)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Rotation about duct axis"), self.rotation)
 
         self.network_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a network"))
         networks = sorted(hvaclib.allHVACNetworks(doc) or [], key=lambda net: (net.Label, net.Name))
@@ -2886,9 +2895,18 @@ class TaskPanelEquipmentAttachment:
         connection = self._selectedAttachment()
         junction = Equipment.connection_terminal(self.equipment, connection) if connection is not None else None
         port_name = connection["port"] if connection is not None else self._single_port
+        marker = self.doc.getObject(port_name) if port_name else None
+        angle = 0.0
+        if junction is not None and marker is not None:
+            try:
+                angle = Equipment.attachment_rotation(junction, marker)
+            except ValueError:
+                pass
         self.fields.set_editing_end(junction)
         self.fields.select_port(port_name)
         self.fields.set_junction(junction)
+        self.fields.rotation.setValue(angle)
+        self._original_angle = self.fields.rotation.value()
 
     def _selectedAttachment(self):
         index = self.current_combo.currentData()
@@ -2903,10 +2921,16 @@ class TaskPanelEquipmentAttachment:
             self.message.setText(translate("HVAC_EquipmentAttachment", "Select an equipment port and a duct end."))
             return False
         replacing = self._selectedAttachment()
+        angle = self.fields.rotation.value()
+        if replacing is not None and angle == self._original_angle and replacing["port"] == port_name:
+            if Equipment.connection_terminal(self.equipment, replacing) == junction:
+                angle = None
         self.fields.stop()
         self.doc.openTransaction(self.title)
         try:
-            warnings = Equipment.place_and_connect(self.equipment, port, junction, replacing=replacing)
+            warnings = Equipment.place_and_connect(
+                self.equipment, port, junction, replacing=replacing, rotation_degrees=angle
+            )
             self.doc.recompute()
         except Exception as error:
             self.doc.abortTransaction()
@@ -3138,7 +3162,9 @@ class TaskPanelAddEquipment:
             if attaching:
                 self.created = Equipment.create_from_build(self.doc, model, self._build)
                 port = next(port for port in Equipment.equipment_ports(self.created) if port.PortName == port_name)
-                warnings = Equipment.place_and_connect(self.created, port, junction)
+                warnings = Equipment.place_and_connect(
+                    self.created, port, junction, rotation_degrees=self.attachment.rotation.value()
+                )
             else:
                 position = tuple(spin.value() for spin in self.position)
                 self.created = Equipment.create_from_model(self.doc, model, self.values(), position)

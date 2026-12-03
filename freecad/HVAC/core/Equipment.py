@@ -25,6 +25,7 @@ of that network, and sums them up (`equipment_summary`).
 """
 
 import json
+import math
 
 import FreeCAD
 
@@ -465,13 +466,22 @@ def _duct_frame(end, centre=None):
     return hvaclib.make_profile_frame(direction, preferred_x=width_axis, origin=centre)
 
 
-def _placement_at_duct(end, centre, model, port_marker):
+def attachment_rotation(junction, port_marker):
+    """Read the fitted port's angle about the duct axis from its current placement."""
+    _, width, height, _ = _duct_frame(_attachment_port(junction))
+    port_x = port_marker.getGlobalPlacement().Rotation.multVec(FreeCAD.Vector(1, 0, 0))
+    return math.degrees(math.atan2(port_x.dot(height), port_x.dot(width)))
+
+
+def _placement_at_duct(end, centre, model, port_marker, rotation_degrees):
     """Calculate the model's placement in its parent, with the port at the duct end."""
     target, _, _, direction = _duct_frame(end, centre)
     port_world = port_marker.getGlobalPlacement()
 
-    # Aim a round port down the duct while keeping its roll as far as possible.
-    if str(port_marker.PortProfile) == "Circular":
+    # Step 1: Turn the port about the duct axis through its centre.
+    if rotation_degrees is not None:
+        target.Rotation = FreeCAD.Rotation(direction, rotation_degrees).multiply(target.Rotation)
+    elif str(port_marker.PortProfile) == "Circular":
         normal = port_world.Rotation.multVec(FreeCAD.Vector(0, 0, 1))
         target.Rotation = FreeCAD.Rotation(normal, direction).multiply(port_world.Rotation)
 
@@ -482,7 +492,7 @@ def _placement_at_duct(end, centre, model, port_marker):
     return world_to_parent.multiply(target).multiply(port_to_model.inverse())
 
 
-def place_and_connect(equipment, port_marker, junction, *, replacing=None):
+def place_and_connect(equipment, port_marker, junction, *, replacing=None, rotation_degrees=None):
     """Attach to a duct end, optionally replacing one saved attachment in the caller's transaction."""
     from .Network import DuctNetwork
 
@@ -498,7 +508,7 @@ def place_and_connect(equipment, port_marker, junction, *, replacing=None):
     if replacing is not None and replacing not in connections:
         raise ValueError("The attachment has changed. Reopen the panel and try again.")
     current = {"port": port_marker.Name, "network": net.Name, "node_key": node_key}
-    if replacing == current:
+    if replacing == current and rotation_degrees is None:
         return []
     previous = connection_terminal(equipment, replacing) if replacing is not None else None
     occupied = connected_port(junction)
@@ -511,14 +521,24 @@ def place_and_connect(equipment, port_marker, junction, *, replacing=None):
 
     # Step 2: Move the unit only if it would leave its other attachments in place.
     model = model_of(equipment)
-    placement = _placement_at_duct(_attachment_port(junction), junction.CenterPoint, model, port_marker)
+    placement = _placement_at_duct(
+        _attachment_port(junction), junction.CenterPoint, model, port_marker, rotation_degrees
+    )
     if remaining:
         if not model.Placement.isSame(placement, 1e-6):
             raise ValueError("Moving this equipment would disturb another duct attachment")
     else:
         model.Placement = placement
 
-    # Step 3: Replace the link and let the old terminal pick its normal fitting again.
+    # Step 3: Rebuild the collar after a rotation without resetting the terminal's flow settings.
+    if replacing == current:
+        primary = junction.Proxy.getPrimaryComponent()
+        if primary is not None:
+            primary.touch()
+        net.Proxy.requestSync(force_recompute=True)
+        return []
+
+    # Step 4: Replace the link and let the old terminal pick its normal fitting again.
     warnings = connect(equipment, port_marker, junction)
     if replacing is not None:
         updated = connections_of(equipment)
