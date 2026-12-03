@@ -27,6 +27,7 @@ __author__ = "Francisco Rosa, Manu Varkey"
 import FreeCAD
 import FreeCADGui as Gui
 from PySide.QtCore import QT_TRANSLATE_NOOP, QTimer
+from PySide.QtWidgets import QApplication
 
 translate = FreeCAD.Qt.translate
 
@@ -57,6 +58,7 @@ class HVAC(Gui.Workbench):
         from .ui import Command
 
         self.watchers = []
+        self._materials_preloaded = False
 
         # Groups: network (create, edit, defaults, renumber, analysis);
         # routing; base geometry; component editing; display and selection.
@@ -115,7 +117,9 @@ class HVAC(Gui.Workbench):
 
     def Activated(self):
         """This function is executed whenever the workbench is activated"""
+        # Start library I/O now. Let the window update before warming native materials.
         hvaclib.HVACLibraryService.preload_libraries()
+        QTimer.singleShot(250, self._preload_materials)
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench loaded") + "\n")
         self.refreshWatchers()
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench - Watchers set") + "\n")
@@ -124,6 +128,23 @@ class HVAC(Gui.Workbench):
         from PySide import QtCore
         QtCore.QTimer.singleShot(0, self.attachToolbarDropdowns)
         return
+
+    def _can_preload_gui(self):
+        workbench = Gui.activeWorkbench()
+        doc = Gui.ActiveDocument
+        return (
+            workbench is not None
+            and workbench.name() == hvaclib.WORKBENCH_NAME
+            and QApplication.activeModalWidget() is None
+            and not Gui.Control.activeDialog()
+            and not (doc and doc.getInEdit())
+            and not getattr(FreeCAD.ActiveDocument, "Restoring", False)
+        )
+
+    def _preload_materials(self):
+        if not self._materials_preloaded and self._can_preload_gui():
+            self._materials_preloaded = True
+            hvac_materials.get_unassigned_material()
 
     def attachToolbarDropdowns(self):
         from .ui import Toolbar
