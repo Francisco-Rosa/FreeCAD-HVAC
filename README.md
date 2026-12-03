@@ -17,9 +17,9 @@ made with an earlier version may need to be rebuilt (see [`CHANGELOG.md`](CHANGE
 4. Change what you need: sizes and parameters in the property editor, the fitting or duct type with **Edit Type**,
    dampers and other in-line devices with **Edit Inline Components**, materials with **Edit Material**, and the
    air direction with **Edit Directions**.
-5. Connect equipment: **Add Equipment** places an air handling unit or fan from a library; **Create Custom
-   Equipment** and **Create Custom Fitting** turn your own model into equipment or a fitting with ports. A duct drawn
-   to end on a port connects to it.
+5. **Add Equipment** places a library unit by its centre. **Create Custom Equipment** and **Create Custom Fitting**
+   add ports to your own models. A duct drawn to end on a port connects to it. For an existing unit, select it
+   and use **Edit Equipment Attachment** under **Edit Tools** to add or change a connection.
 6. Set the design flow at each terminal, then run **Calculate Airflow** and **Size Ducts**. Results show in the 3D
    view and in tables you can export to a spreadsheet.
 7. **Export IFC** writes the networks to an IFC4 file for other BIM tools. Set a network's `Level` to a BIM

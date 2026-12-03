@@ -1510,6 +1510,38 @@ class CommandAddEquipment:
         Gui.Control.showDialog(self.task_panel)
 
 
+def _equipment_from_selection(obj):
+    """Resolve the equipment object, its model, or geometry picked inside the model."""
+    from ..core import Equipment
+
+    model_parts = []
+    part = obj
+    while part is not None:
+        if Equipment.is_equipment(part):
+            return part
+        if part.TypeId == "App::Part":
+            model_parts.append(part)
+        part = part.getParentGeoFeatureGroup() if hasattr(part, "getParentGeoFeatureGroup") else None
+    if model_parts:
+        for equipment in obj.Document.Objects:
+            if Equipment.is_equipment(equipment) and Equipment.model_of(equipment) in model_parts:
+                return equipment
+    return None
+
+
+def _equipment_attachment_selection():
+    """Find a selected unit and, when picked with it, an open end to prefill."""
+    selected = Gui.Selection.getSelection()
+    if len(selected) == 1:
+        return _equipment_from_selection(selected[0]), None
+    if len(selected) == 2:
+        for obj, other in (selected, selected[::-1]):
+            junction = Observer.junctionFromSelection(other)
+            if junction is not None and junction.Topology == "end":
+                return _equipment_from_selection(obj), junction
+    return None, None
+
+
 class CommandCreateCustomFitting:
     """Make a custom fitting from a modelled App::Part or a plain solid (ROADMAP 6.3)."""
 
@@ -1608,6 +1640,38 @@ class CommandEditPorts:
             return
         self.task_panel = TaskPanelPortContainer(part, kind=kind)
         Gui.Control.showDialog(self.task_panel)
+
+
+class CommandEditEquipmentAttachment:
+    """Attach equipment to a duct end or edit a saved attachment."""
+
+    def __init__(self):
+        self.task_panel = None
+
+    def GetResources(self):
+        return {
+            "Pixmap": hvaclib.get_icon_path("EditPlacement.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditEquipmentAttachment", "Edit Equipment Attachment"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditEquipmentAttachment",
+                "Attach equipment to a duct end, or change the ports or rotation of an existing attachment",
+            ),
+            "CmdType": "ForEdit",
+        }
+
+    def IsActive(self):
+        if FreeCAD.ActiveDocument is None or Gui.Control.activeDialog():
+            return False
+        equipment, _ = _equipment_attachment_selection()
+        return equipment is not None
+
+    def Activated(self):
+        from .TaskPanel import TaskPanelEquipmentAttachment
+
+        equipment, junction = _equipment_attachment_selection()
+        if equipment is not None:
+            self.task_panel = TaskPanelEquipmentAttachment(equipment, junction)
+            Gui.Control.showDialog(self.task_panel)
 
 
 class CommandLayerVisibility:
@@ -1785,4 +1849,5 @@ if FreeCAD.GuiUp:
     FreeCAD.Gui.addCommand('HVAC_LayerVisibility', CommandLayerVisibility())
     FreeCAD.Gui.addCommand('HVAC_CreateCustomFitting', CommandCreateCustomFitting())
     FreeCAD.Gui.addCommand('HVAC_EditPorts', CommandEditPorts())
+    FreeCAD.Gui.addCommand("HVAC_EditEquipmentAttachment", CommandEditEquipmentAttachment())
     FreeCAD.Gui.addCommand('HVAC_ReloadLibraries', CommandReloadHVACLibraries())  # Debug method

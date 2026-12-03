@@ -2565,6 +2565,187 @@ def _length_spin_box(value=0.0):
     return box
 
 
+class _EquipmentAttachmentFields:
+    """The equipment port and duct end fields shared by the attachment panels."""
+
+    def __init__(self, doc, junction=None, *, equipment=None):
+        self.doc = doc
+        self.equipment = equipment
+        self._editing_end = None
+        self.form = QtWidgets.QGroupBox(translate("HVAC_EquipmentAttachment", "Duct attachment"))
+        form = QtWidgets.QFormLayout(self.form)
+        self.port_combo = QtWidgets.QComboBox()
+        self.network_combo = QtWidgets.QComboBox()
+        self.end_combo = QtWidgets.QComboBox()
+        form.addRow(translate("HVAC_EquipmentAttachment", "Equipment port"), self.port_combo)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Network"), self.network_combo)
+        form.addRow(translate("HVAC_EquipmentAttachment", "Duct end"), self.end_combo)
+
+        self.network_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a network"))
+        networks = sorted(hvaclib.allHVACNetworks(doc) or [], key=lambda net: (net.Label, net.Name))
+        for net in networks:
+            self.network_combo.addItem(net.Label, net.Name)
+        self.set_ports([])
+        active = hvaclib.activeHVACNetwork()
+        if active is not None and active.Document == doc:
+            self.network_combo.setCurrentIndex(max(self.network_combo.findData(active.Name), 0))
+        elif len(networks) == 1:
+            self.network_combo.setCurrentIndex(1)
+        self.network_combo.currentIndexChanged.connect(self._showEnds)
+        self.port_combo.currentIndexChanged.connect(self._showEnds)
+        self._showEnds()
+        if junction is not None:
+            self.set_junction(junction)
+
+    def _availableEnds(self, net):
+        from ..core import Equipment
+
+        own_port = (getattr(self.equipment, "Name", None), self.port_combo.currentData())
+        occupied = {
+            connection["node_key"]: (equipment.Name, connection["port"])
+            for equipment in Equipment.equipment_for_network(net)
+            for connection in Equipment.connections_of(equipment)
+            if connection["network"] == net.Name
+        }
+        return [
+            node
+            for node in net.Proxy.collectJunctionObjects().values()
+            if node.Topology == "end"
+            and (node.Name == self._editing_end or node.NodeKey not in occupied or occupied[node.NodeKey] == own_port)
+        ]
+
+    def _showEnds(self):
+        selected = self.end_combo.currentData()
+        self.end_combo.clear()
+        self.end_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a duct end"))
+        name = self.network_combo.currentData()
+        net = self.doc.getObject(name) if name else None
+        if hvaclib.isDuctNetwork(net):
+            for node in sorted(self._availableEnds(net), key=lambda node: (node.Label, node.Name)):
+                self.end_combo.addItem(node.Label, node.Name)
+        self.end_combo.setCurrentIndex(max(self.end_combo.findData(selected), 0))
+
+    def set_ports(self, ports):
+        selected = self.port_combo.currentData()
+        with QtCore.QSignalBlocker(self.port_combo):
+            self.port_combo.clear()
+            self.port_combo.addItem(translate("HVAC_EquipmentAttachment", "Select a port"))
+            for key, name, function in ports:
+                self.port_combo.addItem(f"{name} ({function})", key)
+            self.select_port(selected)
+        self._showEnds()
+
+    def select_port(self, name):
+        self.port_combo.setCurrentIndex(max(self.port_combo.findData(name), 0))
+
+    def set_editing_end(self, junction):
+        self._editing_end = getattr(junction, "Name", None)
+        self._showEnds()
+
+    def set_junction(self, junction):
+        net = hvaclib.getOwnerNetwork(junction) if junction is not None else None
+        if net is not None:
+            self.network_combo.setCurrentIndex(max(self.network_combo.findData(net.Name), 0))
+        name = getattr(junction, "Name", None)
+        self.end_combo.setCurrentIndex(max(self.end_combo.findData(name), 0))
+
+    def selection(self):
+        name = self.end_combo.currentData()
+        return self.port_combo.currentData(), self.doc.getObject(name) if name else None
+
+
+class TaskPanelEquipmentAttachment:
+    """Connect an existing unit or replace one of its current attachments."""
+
+    def __init__(self, equipment, junction=None):
+        from ..core import Equipment
+
+        self.equipment = equipment
+        self.doc = equipment.Document
+        self.form = QtWidgets.QWidget()
+        self.title = translate("HVAC_EditEquipmentAttachment", "Edit Equipment Attachment")
+        self.form.setWindowTitle(self.title)
+        layout = QtWidgets.QVBoxLayout(self.form)
+        layout.addWidget(QtWidgets.QLabel(equipment.Label))
+
+        self.fields = _EquipmentAttachmentFields(self.doc, equipment=equipment)
+        markers = Equipment.equipment_ports(equipment)
+        self.fields.set_ports(
+            (port.Name, port.Label, getattr(port, "EquipmentPortFunction", "SupplyOutlet")) for port in markers
+        )
+        self.attachments = Equipment.connections_of(equipment)
+        self._single_port = markers[0].Name if len(markers) == 1 else None
+        self.current_combo = QtWidgets.QComboBox()
+        layout.addWidget(QtWidgets.QLabel(translate("HVAC_EditEquipmentAttachment", "Attachment")))
+        layout.addWidget(self.current_combo)
+        self.current_combo.addItem(translate("HVAC_EditEquipmentAttachment", "New attachment"))
+        selected = 1 if self.attachments and junction is None else 0
+        for index, connection in enumerate(self.attachments):
+            port = self.doc.getObject(connection["port"])
+            net = self.doc.getObject(connection["network"])
+            end = Equipment.connection_terminal(equipment, connection)
+            label = "{} → {} / {}".format(
+                getattr(port, "Label", connection["port"]),
+                getattr(net, "Label", connection["network"]),
+                getattr(end, "Label", connection["node_key"]),
+            )
+            self.current_combo.addItem(label, index)
+            if end is not None and end == junction:
+                selected = index + 1
+        self.current_combo.setCurrentIndex(selected)
+        self.current_combo.currentIndexChanged.connect(self._selectAttachment)
+        self._selectAttachment()
+        if selected == 0 and junction is not None:
+            self.fields.set_junction(junction)
+
+        layout.addWidget(self.fields.form)
+        self.message = QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        if not markers:
+            self.message.setText(translate("HVAC_EquipmentAttachment", "Add an equipment port with Edit Ports."))
+        layout.addWidget(self.message)
+        layout.addStretch(1)
+
+    def _selectAttachment(self):
+        from ..core import Equipment
+
+        connection = self._selectedAttachment()
+        junction = Equipment.connection_terminal(self.equipment, connection) if connection is not None else None
+        port_name = connection["port"] if connection is not None else self._single_port
+        self.fields.set_editing_end(junction)
+        self.fields.select_port(port_name)
+        self.fields.set_junction(junction)
+
+    def _selectedAttachment(self):
+        index = self.current_combo.currentData()
+        return self.attachments[index] if index is not None else None
+
+    def accept(self):
+        from ..core import Equipment
+
+        port_name, junction = self.fields.selection()
+        port = self.doc.getObject(port_name) if port_name else None
+        if port is None or junction is None:
+            self.message.setText(translate("HVAC_EquipmentAttachment", "Select an equipment port and a duct end."))
+            return False
+        replacing = self._selectedAttachment()
+        self.doc.openTransaction(self.title)
+        try:
+            warnings = Equipment.place_and_connect(self.equipment, port, junction, replacing=replacing)
+            self.doc.recompute()
+        except Exception as error:
+            self.doc.abortTransaction()
+            self.message.setText(str(error))
+            return False
+        self.doc.commitTransaction()
+        if warnings:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), self.title, "\n".join(warnings))
+        return True
+
+    def reject(self):
+        return True
+
+
 class TaskPanelAddEquipment:
     """
     Add a library equipment model (an air handling unit, a fan, ...) to the

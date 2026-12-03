@@ -27,6 +27,7 @@ __author__ = "Francisco Rosa, Manu Varkey"
 import FreeCAD
 import FreeCADGui as Gui
 from PySide.QtCore import QT_TRANSLATE_NOOP, QTimer
+
 translate = FreeCAD.Qt.translate
 
 from .utils import hvaclib
@@ -54,44 +55,46 @@ class HVAC(Gui.Workbench):
         """
         # import here all the needed files that create your FreeCAD commands
         from .ui import Command
-        
+
         self.watchers = []
 
         # Groups: network (create, edit, defaults, renumber, analysis);
         # routing; base geometry; component editing; display and selection.
-        commands = ['HVAC_CreateDuctNetwork',
-                    'HVAC_ActivateDuctNetwork',
-                    'HVAC_ModifyDuctNetwork',
-                    'HVAC_EditNetworkTypeDefaults',
-                    'HVAC_RenumberNetwork',
-                    'HVAC_CalculateAirflow',
-                    'HVAC_SizeDucts',
-                    'HVAC_ExportIFC',
-                    "Separator",
-                    'HVAC_CreateSketch',
-                    'HVAC_CreateLine',
-                    'HVAC_CreateSpline',
-                    'HVAC_CreateVirtualJunction',
-                    "Separator",
-                    'HVAC_EditBaseObject',
-                    'HVAC_EditDuctDirections',
-                    # 'HVAC_ReverseGeometryDirection',
-                    "Separator",
-                    'HVAC_AddEquipment',
-                    'HVAC_CreateEquipment',
-                    'HVAC_CreateCustomFitting',
-                    "Separator",
-                    'HVAC_EditType',
-                    'HVAC_EditPlacement',
-                    'HVAC_EditInlineComponents',
-                    'HVAC_EditPorts',
-                    'HVAC_EditMaterial',
-                    'HVAC_ResetTypesToDefaults',
-                    "Separator",
-                    'HVAC_LayerVisibility',
-                    'HVAC_SelectAllSegments',
-                    'HVAC_SelectAllComponents'
-                    ]
+        commands = [
+            "HVAC_CreateDuctNetwork",
+            "HVAC_ActivateDuctNetwork",
+            "HVAC_ModifyDuctNetwork",
+            "HVAC_EditNetworkTypeDefaults",
+            "HVAC_RenumberNetwork",
+            "HVAC_CalculateAirflow",
+            "HVAC_SizeDucts",
+            "HVAC_ExportIFC",
+            "Separator",
+            "HVAC_CreateSketch",
+            "HVAC_CreateLine",
+            "HVAC_CreateSpline",
+            "HVAC_CreateVirtualJunction",
+            "Separator",
+            "HVAC_EditBaseObject",
+            "HVAC_EditDuctDirections",
+            # 'HVAC_ReverseGeometryDirection',
+            "Separator",
+            "HVAC_AddEquipment",
+            "HVAC_CreateEquipment",
+            "HVAC_CreateCustomFitting",
+            "Separator",
+            "HVAC_EditType",
+            "HVAC_EditPlacement",
+            "HVAC_EditInlineComponents",
+            "HVAC_EditPorts",
+            "HVAC_EditEquipmentAttachment",
+            "HVAC_EditMaterial",
+            "HVAC_ResetTypesToDefaults",
+            "Separator",
+            "HVAC_LayerVisibility",
+            "HVAC_SelectAllSegments",
+            "HVAC_SelectAllComponents",
+        ]
         self.toolbar_commands = list(commands)
         self.submenu_commands = list(commands)
         self.contextmenu_commands = list(commands)
@@ -227,25 +230,30 @@ class HVAC(Gui.Workbench):
                 # Show if there is an active document
                 return is_network_active()
 
-        
         class HVACEditObjectWatcher:
             """Shows 'Edit Object' when an object is selected."""
 
             def __init__(self):
                 super().__init__()
-                self.commands = ['HVAC_EditType',
-                                 'HVAC_EditPlacement',
-                                 'HVAC_EditInlineComponents',
-                                 'HVAC_EditPorts',
-                                 'HVAC_EditMaterial',
-                                 'HVAC_ResetTypesToDefaults']
+                self.commands = [
+                    "HVAC_EditType",
+                    "HVAC_EditPlacement",
+                    "HVAC_EditInlineComponents",
+                    "HVAC_EditPorts",
+                    "HVAC_EditEquipmentAttachment",
+                    "HVAC_EditMaterial",
+                    "HVAC_ResetTypesToDefaults",
+                ]
                 self.title = translate("HVAC", "Edit Tools")
-                
+
             def shouldShow(self):
-                # Show if there is an active document and an object is selected
-                return is_network_active() and is_object_selected()
-                
-                        
+                from .ui.Command import _equipment_attachment_selection
+
+                # Equipment belongs to the document and can connect to any of its networks.
+                return (is_network_active() and is_object_selected()) or _equipment_attachment_selection()[
+                    0
+                ] is not None
+
         class HVACModelWatcher:
             """
             Shows Create Custom Equipment / Custom Fitting when a modelled part
@@ -264,7 +272,6 @@ class HVAC(Gui.Workbench):
                     return False
                 part = _selected_part()
                 return part is not None and not _is_port_container(part)
-
 
         class HVACModelWatcherNew:
             """Shows 'Fittings and Equipment' when an HVAC Network is active and no objects selected."""
