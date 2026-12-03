@@ -1977,6 +1977,7 @@ class DuctNetwork:
         rebuild_all = bool(getattr(self, "_rebuild_all", False))
         self._rebuild_all = False
         force_recompute = force_recompute or rebuild_all
+        self._reuse_restored_geometry = self._initial_sync and not rebuild_all
         try:
             if self._initial_sync:
                 # Do not run junction update on initial sync since edge tags will not be updated in segments
@@ -2050,6 +2051,7 @@ class DuctNetwork:
             FreeCAD.Console.PrintError(traceback.format_exc())
             FreeCAD.Console.PrintError("HVAC - Failed to update network '{}': {}\n".format(obj.Label, err))
         finally:
+            self._reuse_restored_geometry = False
             self._sync_in_progress = False
 
     @staticmethod

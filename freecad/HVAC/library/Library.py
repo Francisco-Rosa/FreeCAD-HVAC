@@ -39,11 +39,14 @@ Three main pieces:
     how the rest of the addon reaches this registry.
 """
 
+import hashlib
 import importlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from functools import cache
+from pathlib import Path
 
 import FreeCAD
 
@@ -121,6 +124,41 @@ VALID_SELECTION_KINDS = {SELECTION_KIND_MODEL, SELECTION_KIND_PLACEHOLDER, SELEC
 # solver (analysis/flow.py). "" means the type-def doesn't prescribe one at
 # all (the user's own FlowBoundary choice, default "Auto", is left alone).
 VALID_FLOW_BOUNDARIES = {"", "Auto", "Fixed", "Closed"}
+
+
+@cache
+def _shared_geometry_revision():
+    # Shared fitting builders use the library API and other modules in this directory.
+    root = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*.py")):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def shared_geometry_key(type_def, context):
+    """Identify a build whose inputs and generator code can be checked on restore."""
+    # External scripts, static assets and custom generators can have other file dependencies.
+    geometry = getattr(type_def, "geometry", None)
+    if getattr(geometry, "backend", "") != GEOMETRY_BACKEND_GENERATOR:
+        return None
+    if not (type_def.generator_module or "").startswith(SHARED_MODULE_PREFIX):
+        return None
+    if any(not (feature.module or "").startswith(SHARED_MODULE_PREFIX) for feature in type_def.features):
+        return None
+
+    inputs = dict(context)
+    inputs.pop("obj", None)
+    try:
+        inputs["center_point"] = HVACLibraryAPI.xyz(inputs["center_point"])
+        data = [_shared_geometry_revision(), list(FreeCAD.Version()), asdict(type_def), inputs]
+        encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (OSError, TypeError, ValueError):
+        return None
+    return hashlib.sha256(encoded).hexdigest()
 
 
 @dataclass

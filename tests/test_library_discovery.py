@@ -112,6 +112,24 @@ def test_all_shipped_libraries_parse_without_error():
     assert lib_ids == {"builtin_basic", "smacna", "samples", "fcstd_ducts"}
 
 
+def test_shared_geometry_key_tracks_type_inputs_and_generator_revision(monkeypatch):
+    library = _load_registry().get_library("smacna")
+    type_def = library.get_type("through_elbow_vaned")
+    context = {"obj": object(), "center_point": (0.0, 0.0, 0.0), "properties": {"ShowVanes": True}}
+    monkeypatch.setattr(library_mod, "_shared_geometry_revision", lambda: "first")
+    monkeypatch.setattr(library_mod, "FreeCAD", SimpleNamespace(Version=lambda: ["1", "1", "3"]))
+    key = library_mod.shared_geometry_key(type_def, context)
+    assert key
+    assert key == library_mod.shared_geometry_key(type_def, {**context, "obj": object()})
+    assert key != library_mod.shared_geometry_key(type_def, {**context, "properties": {"ShowVanes": False}})
+
+    type_def.geometry.backend = "partscript"
+    assert library_mod.shared_geometry_key(type_def, context) is None
+    type_def.geometry.backend = "generator"
+    monkeypatch.setattr(library_mod, "_shared_geometry_revision", lambda: "second")
+    assert key != library_mod.shared_geometry_key(type_def, context)
+
+
 def test_smacna_segments_use_the_shared_segment_generator():
     # Same builder as builtin_basic: straight and curved, one generator module.
     reg = _load_registry()
