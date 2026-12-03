@@ -99,10 +99,12 @@ class DuctComponent:
         _construction_schema.normalize_material_properties(obj)
 
     def dumps(self):
+        """Save the key beside the shapes and trims persisted by FreeCAD."""
         key = getattr(self, "_saved_geometry_key", None)
         return {"geometry_key": key} if key else None
 
     def loads(self, state):
+        # Older files carry no key. Compare any saved key only once the fitting has its current inputs.
         self._saved_geometry_key = state.get("geometry_key") if isinstance(state, dict) else None
         self._restored_geometry_key = self._saved_geometry_key
 
@@ -110,6 +112,7 @@ class DuctComponent:
         # Values this rebuild writes back (computed sizes, narrowed choices)
         # are not user edits: onChanged must not re-sync the network for them.
         self._executing = True
+        # A failed build or an early return must leave no key for an unverified result.
         self._saved_geometry_key = None
         try:
             self._execute(obj)
@@ -214,11 +217,12 @@ class DuctComponent:
             if equipment_port is not None:
                 context["equipment_port"] = equipment_port
 
-            # FreeCAD may call execute during restore even when the saved result is still current.
+            # Step 1. Check the saved result against the current build inputs during restore.
             inputs_key = shared_geometry_key(type_def, context)
             if self._reuseRestoredGeometry(obj, inputs_key):
                 return
 
+            # Step 2. Retire the old key before a fresh build replaces the saved shapes or trims.
             self._restored_geometry_key = None
             result = reg.build_geometry(library_id, type_def, context)
             _geometry_apply.apply_geometry_result(obj, result)
@@ -237,6 +241,7 @@ class DuctComponent:
 
             if getattr(obj, "GeometryError", ""):
                 obj.GeometryError = ""
+            # Step 3. Record the new key only after storing the geometry and its outputs.
             self._saved_geometry_key = self._geometryStateKey(obj, inputs_key)
 
         except Exception as e:
@@ -250,11 +255,13 @@ class DuctComponent:
             self._applyFallback(obj, ports)
 
     def _reuseRestoredGeometry(self, obj, inputs_key):
+        """Keep the saved geometry when the first restore checks confirm it is current."""
         saved = getattr(self, "_restored_geometry_key", None)
         if saved is None or inputs_key is None:
             return False
 
-        # A normal edit or a forced library reload must still run the builder.
+        # FreeCAD can execute the object during file restore and again during the queued network sync.
+        # Both passes may reuse the saved result. Later edits and explicit reloads run the builder.
         network = hvaclib.getOwnerNetwork(obj)
         restoring = getattr(obj.Document, "Restoring", False) or getattr(
             getattr(network, "Proxy", None), "_reuse_restored_geometry", False
@@ -275,6 +282,7 @@ class DuctComponent:
             lengths = json.loads(obj.ConnectionLengthsJson)
             if not isinstance(lengths, list):
                 return None
+            # Some layers or features can be empty by design. Compare which shape properties are populated.
             shape_properties = [_construction_schema.shape_property_name(i) for i in obj.ConstructionLayerIds]
             shape_properties.extend(
                 _construction_schema.feature_shape_property_name(i) for i in obj.ConstructionFeatureIds

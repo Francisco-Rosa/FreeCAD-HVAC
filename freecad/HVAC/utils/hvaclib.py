@@ -95,6 +95,7 @@ class HVACLibraryService:
 
     @classmethod
     def preload_libraries(cls):
+        """Configure search paths and start discovery ahead of the first registry lookup."""
         cls._configured_registry().preload()
 
     @classmethod

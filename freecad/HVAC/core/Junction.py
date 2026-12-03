@@ -406,13 +406,7 @@ class DuctJunction:
     # ------------------------------------------------------------------
 
     def getComponents(self):
-        """
-        This junction's DuctComponent children: Primary first, then Inline
-        components grouped by their attached edge and PortSequence-ascending
-        within each group. Convenience accessor only -- composeComponents()
-        never relies on this ordering for correctness, it always groups by
-        AttachedEdgeKey itself (see getPortChains()).
-        """
+        """Look up current children, with the Primary first and Inline children ordered by edge and sequence."""
         obj = self.Object
         net = hvaclib.getOwnerNetwork(obj)
         geometry = getattr(net, "Geometry", None) if net is not None else None
@@ -434,6 +428,7 @@ class DuctJunction:
         return out
 
     def getPrimaryComponent(self, components=None):
+        """Find the Primary, using the supplied children when the network already indexed them."""
         for c in self.getComponents() if components is None else components:
             if getattr(c, "ComponentRole", "") == "Primary":
                 return c
@@ -445,6 +440,8 @@ class DuctJunction:
         PortSequence-ascending) -- the independent chain of Inline devices
         attached to that one real edge. Edges with no Inline components are
         simply absent from this dict.
+
+        Supply the current children when the caller already has a component index.
         """
         chains = {}
         for c in self.getComponents() if components is None else components:
@@ -454,6 +451,7 @@ class DuctJunction:
             if edge_key:
                 chains.setdefault(edge_key, []).append(c)
         for lst in chains.values():
+            # Break sequence ties by name regardless of the supplied list order.
             lst.sort(key=lambda c: (int(getattr(c, "PortSequence", 0)), c.Name))
         return chains
 
@@ -504,7 +502,7 @@ class DuctJunction:
         ports_by_edge = {p.get("edge_key"): p for p in ports}
         node_key = getattr(obj, "NodeKey", "")
 
-        # A network sync already knows the surviving children of this junction.
+        # Reuse the same children for the Primary lookup and every Inline chain.
         components = self.getComponents() if components is None else components
         primary = self.getPrimaryComponent(components)
         if primary is None or not ports:
@@ -705,6 +703,8 @@ class DuctJunction:
           post-execute ConnectionLengthsJson) -- left untouched here.
         - A non-chained edge's value is a straight passthrough of the
           Primary's own reported trim on that port.
+
+        Network sync supplies the children from the index it collected after recompute.
         """
         obj = self.Object
         components = self.getComponents() if components is None else components

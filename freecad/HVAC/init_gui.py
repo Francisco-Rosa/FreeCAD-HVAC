@@ -122,8 +122,9 @@ class HVAC(Gui.Workbench):
 
     def Activated(self):
         """This function is executed whenever the workbench is activated"""
-        # Start library I/O now. Let the window update before warming native materials.
+        # Start reading type definitions in the background while the workbench opens.
         hvaclib.HVACLibraryService.preload_libraries()
+        # Give the window time to update before doing native material I/O on the GUI thread.
         QTimer.singleShot(250, self._preload_materials)
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench loaded") + "\n")
         self.refreshWatchers()
@@ -135,6 +136,7 @@ class HVAC(Gui.Workbench):
         return
 
     def _can_preload_gui(self):
+        """Recheck the workbench and view after the preload timer fires."""
         workbench = Gui.activeWorkbench()
         doc = Gui.ActiveDocument
         return (
@@ -149,11 +151,13 @@ class HVAC(Gui.Workbench):
     def _preload_materials(self):
         if not self._materials_preloaded and self._can_preload_gui():
             self._materials_preloaded = True
+            # One lookup initializes FreeCAD's material manager for later network defaults.
             hvac_materials.get_unassigned_material()
 
     def _schedule_draft_preload(self):
         if self._draft_preload_pending or self._draft_preload_attempted or "Draft" in sys.modules:
             return
+        # Warm Draft once an active network makes routing likely.
         if hvaclib.activeHVACNetwork() is not None:
             self._draft_preload_pending = True
             QTimer.singleShot(500, self._preload_draft)
@@ -165,8 +169,8 @@ class HVAC(Gui.Workbench):
         if "Draft" in sys.modules or "DraftWorkbench" not in Gui.listWorkbenches():
             return
 
-        # DraftTools initializes the working plane and can show the grid.
-        # Let normal workbench activation handle that part of the setup.
+        # Import only Draft's core module. DraftTools initializes the working plane and can
+        # show the grid, so the routing command leaves that import to Draft activation.
         self._draft_preload_attempted = True
         try:
             import_module("Draft")
@@ -203,6 +207,7 @@ class HVAC(Gui.Workbench):
         except Exception:
             pass
         self.setWatchers()
+        # Creating or activating a network updates the watchers and makes routing available.
         self._schedule_draft_preload()
         
     def setWatchers(self):

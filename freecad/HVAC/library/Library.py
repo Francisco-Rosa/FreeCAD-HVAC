@@ -128,7 +128,8 @@ VALID_FLOW_BOUNDARIES = {"", "Auto", "Fixed", "Closed"}
 
 @cache
 def _shared_geometry_revision():
-    # Shared fitting builders use the library API and other modules in this directory.
+    """Fingerprint shared geometry code once per process."""
+    # Include helper modules because changing one can change a fitting with the same type definition.
     root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*.py")):
@@ -140,8 +141,8 @@ def _shared_geometry_revision():
 
 
 def shared_geometry_key(type_def, context):
-    """Identify a build whose inputs and generator code can be checked on restore."""
-    # External scripts, static assets and custom generators can have other file dependencies.
+    """Fingerprint the inputs of a shared fitting build so restore can check them again."""
+    # Restrict reuse to shared generators and features with known source dependencies.
     geometry = getattr(type_def, "geometry", None)
     if getattr(geometry, "backend", "") != GEOMETRY_BACKEND_GENERATOR:
         return None
@@ -150,6 +151,7 @@ def shared_geometry_key(type_def, context):
     if any(not (feature.module or "").startswith(SHARED_MODULE_PREFIX) for feature in type_def.features):
         return None
 
+    # Include the resolved inputs, type definition and FreeCAD build in the key.
     inputs = dict(context)
     inputs.pop("obj", None)
     try:
@@ -157,6 +159,7 @@ def shared_geometry_key(type_def, context):
         data = [_shared_geometry_revision(), list(FreeCAD.Version()), asdict(type_def), inputs]
         encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except (OSError, TypeError, ValueError):
+        # If the inputs cannot be checked on restore, the fitting needs a normal build.
         return None
     return hashlib.sha256(encoded).hexdigest()
 
@@ -1148,11 +1151,11 @@ class HVACLibraryRegistry:
             self._search_paths.append(path)
 
     def preload(self):
-        """Start reading type definitions so they are ready for the first registry lookup."""
+        """Start discovery ahead of the first lookup, which publishes the results."""
         if self._loaded or self._preload_future is not None or not self._search_paths:
             return
 
-        # The worker receives its own list of paths. The caller publishes its results.
+        # Give the worker a snapshot of the search paths. It reads and validates JSON only.
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="HVACLibraries")
         try:
             self._preload_future = executor.submit(self._discover_libraries, tuple(self._search_paths))
@@ -1160,9 +1163,11 @@ class HVACLibraryRegistry:
             # A missing worker leaves the regular synchronous load available.
             pass
         finally:
+            # Let the worker finish this one job and exit while the workbench continues opening.
             executor.shutdown(wait=False)
 
     def _discard_preload(self):
+        """Drop pending results when a new search is required, even if the scan is already running."""
         if self._preload_future is not None:
             self._preload_future.cancel()
             self._preload_future = None
@@ -1172,7 +1177,7 @@ class HVACLibraryRegistry:
         if self._loaded:
             return
 
-        # Reuse the scan even if a command arrives while the worker is still reading files.
+        # The first caller uses the pending scan, waiting for it if the worker is still reading.
         future = self._preload_future
         self._preload_future = None
         if future is None:
@@ -1181,6 +1186,7 @@ class HVACLibraryRegistry:
             try:
                 discovered = future.result()
             except Exception:
+                # A failed preload gets a fresh synchronous scan through the usual path.
                 self.scan_paths()
             else:
                 self._replace_discovered_libraries(discovered)
@@ -1225,6 +1231,7 @@ class HVACLibraryRegistry:
         return libraries, warnings
 
     def _register_discovered_libraries(self, discovered):
+        # Update live state and report warnings on the caller's thread after discovery.
         libraries, warnings = discovered
         for library in libraries:
             self.register_library(library)

@@ -50,7 +50,7 @@ it's kept accurate and up to date on purpose.
 | `core/Network.py` | `DuctNetwork` container + the debounced sync loop (`requestSync`/`_runDeferredSync`) that keeps `DuctSegment`/`DuctJunction` objects in step with base geometry. Its own two `ViewProvider` classes (`DuctManagedFolderViewProvider`/`DuctNetworkViewProvider` — Coin rendering, task-panel `setEdit`, direction-arrow overlays) live in `ui/NetworkViewProvider.py` instead, so this module has no top-level `FreeCADGui`/`pivy`/`PySide` import and stays importable headless; the few call sites that still need `Gui`/`QtCore` (selection, active-object, the sync debounce timer) import them locally, inside the one method that needs them. |
 | `core/NetworkParser.py` | `DuctNetworkParser`: builds a geometric graph from actual snapped endpoints, then an analysis graph on top (grouped "supernodes" for user-defined virtual junctions) that connectivity/degree/classification actually run on. |
 | `core/Segment.py` / `core/Component.py` | `DuctSegment`/`DuctComponent`: FreeCAD document objects. `updateMetadata()` is a pure metadata writer (no selection logic); `execute()` does an exact type lookup and builds geometry. Both use the shared `core/_type_schema.apply_type_schema()` helper for their dynamic (type-declared) properties. See "Type selection subsystem" below. |
-| `core/Junction.py` | `DuctJunction`: a logical node with no type/geometry of its own. `getComponents()`/`getPrimaryComponent()` find its `DuctComponent` children (via `ParentJunctionName`, in `Sequence` order); `composeComponents()` works out each child's local inlet/outlet ports for the current sync (a single-component junction gets the real connected ports unchanged); `aggregateConnectionLengths()` rolls each component's own trim into the external trim contract (`ConnectionLengthsJson`). See "Junction component composition" below. |
+| `core/Junction.py` | `DuctJunction` owns a logical node. `composeComponents()` sets each child's local ports, and `aggregateConnectionLengths()` writes the junction's external trim contract (`ConnectionLengthsJson`). Both can use the network's component index. See [Junction component composition](#junction-component-composition). |
 | `core/_port_properties.py` | Per-port type properties (`"per_port": true` in a type-def): keeps each one's value list and hidden edge-key list on a component in step with its current ports, and carries the keys across a document reload. Resolution into `{edge_key: value}` is in `library/validation.py` (`PortValues`). |
 | `core/_terminal_function.py` | Terminal function (ROADMAP 6.5): resolves an end node's role (Supply, Return, Exhaust, OutdoorAir, Discharge, Source) from `DuctNetwork.SystemType`, the junction's `TerminalFunction` and its drawn direction; written into the node's `terminal_function` qualifier during junction sync, and checked against the drawn direction by the flow solve. Pure. |
 | `core/_custom_fitting.py` | Port markers shared by custom fittings and equipment (ROADMAP 6.3): `Part::LocalCoordinateSystem` with `PortProfile`/size and an X/Y offset from the face centre, `add_port()` / `set_port_offset()` / `remove_port()`. A custom Primary component either places an `App::Link` on its node using `library/custom_fitting.py`'s fit (`CustomPlacement` "Fit to node") or uses the container where it was modelled (`"In place"`, `fit_in_place`). `make_custom_fitting()` marks an App::Part so ducts drawn to its ports attach to it (`attach_in_place()`). |
@@ -251,17 +251,92 @@ See "Analysis layer" above for what actually happens inside `analysis/flow.py`/`
 `apply()` is a separate, explicit step so the UI can show the preview and
 let the user confirm first.
 
+## Workbench startup and preloading
+
+On activation, `init_gui.py` asks `HVACLibraryService` to start library
+discovery. The worker reads and validates type definitions using a snapshot
+of the search paths. `_discover_libraries()` returns definitions and warnings
+as data. `ensure_loaded()` publishes that data on the thread that requested
+the registry. If the first lookup arrives while discovery is in progress, it
+uses the same job. If preloading fails, the lookup scans synchronously.
+Changing search paths or explicitly reloading the libraries discards pending
+results. Model loading, geometry generation, and FreeCAD document updates
+continue on the normal execution path. See [Writing an HVAC library](docs/library-guide.md#1-what-a-library-is).
+
+The other preloads run from delayed GUI timers. A single native material
+lookup initializes FreeCAD's material manager before the first network needs
+its defaults. With an active network, HVAC imports the `Draft` core module.
+The timer checks that HVAC is still active and the view is available for
+preloading. `HVAC_CreateLine` activates Draft normally, which imports
+`DraftTools` and initializes the working plane, snapping, and grid. Grid
+visibility follows Draft's settings when entering and leaving the workbench.
+These GUI preloads move work earlier in the session and still occupy the GUI
+thread while they run. See [`init_gui.py`](freecad/HVAC/init_gui.py) and [`ui/Command.py`](freecad/HVAC/ui/Command.py).
+
 ## End-to-end flow (normal edit → recompute)
 
 1. User edits base routing geometry (a sketch or line-based object) inside a `DuctNetwork`.
-2. `DuctNetwork.requestSync()` is scheduled (debounced via a `QTimer`) and calls `_runDeferredSync()`.
+2. `DuctNetwork.requestSync()` is scheduled through a debounced `QTimer` and calls `_runDeferredSync()`. A callback that outlives its document exits before accessing the network.
 3. `DuctNetworkParser` rebuilds its graph from the base geometry and classifies every node/edge (topology, `family_key`, connected-port profiles).
 4. `DuctNetwork.syncSegments` builds a match request from that classification and asks the library registry to resolve a type (see next section) — then writes the result onto the segment (`LibraryId`, `TypeId`, `Profile`, etc.) via `updateMetadata()`, a **pure metadata writer** with no selection logic of its own, and `applyTypeSchema()` adds/removes the FreeCAD properties the selected type declares.
-5. `DuctNetwork.syncJunctions` writes each junction's own metadata (`NodeKey`, `CenterPoint`, `Degree`, `Topology`, `Family`, ...), then `syncJunctionComponents` creates/updates that junction's **Primary** `DuctComponent` (same sticky type-resolution policy a junction used to run directly), leaves any **Inline** components untouched (never auto-replaced), and calls `DuctJunction.composeComponents()` to write every component's local inlet/outlet ports for this sync — see "Junction component composition" below.
-6. FreeCAD recompute calls `DuctSegment.execute()` / `DuctComponent.execute()`, which do an **exact** `resolve_type(LibraryId, TypeId)` lookup and call `HVACLibraryRegistry.build_geometry()` to produce a `GeometryResult` (see "Component geometry & materials" below), applied onto each of the object's own construction layers' `Layer_<id>_Shape`/aggregate `Shape` by the shared `core/_geometry_apply.apply_geometry_result()` helper. `DuctJunction.aggregateConnectionLengths()` then rolls each component's own trim into the junction's `ConnectionLengthsJson` — the one external trim contract `syncSegments`'s next pass consumes to shorten the two real connected segments.
+5. `DuctNetwork.syncJunctions()` updates junction metadata. `syncJunctionComponents()` selects or retains each **Primary**, keeps **Inline** components whose attached edge still exists, and calls `composeComponents()` with the current children to write their local ports. See [Junction component composition](#junction-component-composition).
+6. FreeCAD recomputes the changed segments and fittings. `execute()` looks up the exact `LibraryId` and `TypeId`, builds a `GeometryResult`, and applies the component's shape properties. After recompute, the network collects a fresh component index and aggregates the trims into each junction's `ConnectionLengthsJson`. A second segment pass uses those trims to update the final duct ends.
 7. Optionally, `HVAC_CalculateAirflow` (`AirflowSolver`) and `HVAC_SizeDucts` (`DuctSizer`) run over the resulting network for pressure-drop and sizing results — see "Airflow & sizing flow" above.
 
+### Reopening a saved network
+
+The initial sync remaps saved virtual junctions and updates segment edge
+data before composing the current fitting ports. The fitting recompute runs
+before trim aggregation, so the final segment pass sees current trims whether
+the fittings reused their saved shapes or built fresh ones.
+
+After a successful build using shared geometry and feature generators,
+`DuctComponent` saves a key in its proxy state. FreeCAD saves the shapes and
+trim properties through its usual document serialization. The key covers the
+type definition, resolved build context (including ports and equipment
+opening data), FreeCAD build, library Python sources, populated shape
+properties, and trim records. Shape checks cover availability of the saved
+parts. During restore and the initial sync, `execute()` can reuse those
+shapes and trims when the key still matches. See [`core/Component.py`](freecad/HVAC/core/Component.py) and [`library/Library.py`](freecad/HVAC/library/Library.py).
+
+Older files acquire keys after rebuilding and saving. A changed input or
+library source, a missing result, and an explicit library reload all lead to
+fresh geometry. PartScripts, static models, custom fittings, and types
+using external generators follow their normal rebuild path. The Python
+source fingerprint is calculated once per process and includes comments,
+so comment-only library edits can also invalidate keys on the next launch.
+
+### Checking performance changes
+
+- Time `HVAC_CreateDuctNetwork` and `HVAC_CreateLine` from command invocation
+  to network sync or Draft task readiness. Record preload time separately.
+- Time file open through completion of the deferred HVAC sync. Compare
+  unchanged, edited, and legacy files, and count fitting calls to
+  `build_geometry()` separately from calls to `execute()`.
+- Compare shape and appearance entry counts and trim records before and
+  after reopening. For edits, include an unchanged sync and verify that
+  adding, removing, and undoing an Inline component updates its duct trim.
+
+Reference measurements on FreeCAD 1.1.3 for Windows give a sense of the
+work removed from each path. These are local timings for the stated inputs.
+
+| Workflow | Before | After |
+|---|---:|---:|
+| First creation of an empty network, after material and library preloading | 551 ms | 63 ms |
+| First Draft line task, after core Draft preloading | 944 ms | about 510 ms |
+| Warm open of the bundled legacy sample, after native face and edge counting | 3.09 s | 1.57 s |
+| Unchanged sync of a synthetic 90-segment network, after component indexing | 1.14 s | 0.53 s |
+| Warm reopen of the same saved sample, with fitting reuse disabled or enabled | 2.19 s | 0.54 s |
+
 ## Junction component composition
+
+During sync, `collectComponentObjects()` scans the Geometry folder and
+groups fittings by `ParentJunctionName`, which is the junction object's
+name and stays stable if its `NodeKey` changes. Composition uses the
+current children after Primary creation and Inline removal. Trim aggregation
+collects the live children again after recompute, so additions, deletions,
+and undo can change the membership between stages. Standalone junction
+lookups still read the current Geometry folder on demand.
 
 For the common case — a junction with just its Primary component — this is
 a no-op: the component simply gets the junction's real connected ports
@@ -512,13 +587,14 @@ and features switched off on the network (`ShowLayer_<Role>`,
 (`displayed_parts` / `refresh_display_shape`; each layer keeps its own
 `Layer_<id>_Shape`), because FreeCAD draws a selected object with a single
 transparency and a transparent layer made it vanish. Since
-`Shape` is always the compound of the shown parts in `ConstructionLayerIds` order,
-`len(Layer_<id>_Shape.Faces)` for each layer in that same order tells the
-ViewProvider exactly where each layer's own faces fall in that compound
-(an exact count derived from the very shapes the compound was built from,
-never a hardcoded/guessed split), so it can assign a per-face
-`ViewObject.ShapeAppearance` array built from each layer's own converted
-material appearance -- no custom Coin scene graph needed. It guards
+`Shape` contains the shown layers in `ConstructionLayerIds` order, followed
+by the shown features in `ConstructionFeatureIds` order. The ViewProvider
+counts the faces of those same shapes in that order to assign each part's
+exact range in `ViewObject.ShapeAppearance`. It prefers FreeCAD's native
+`countElement("Face")` and `countElement("Edge")`, which avoid allocating
+the Python wrappers in `Shape.Faces` and `Shape.Edges`. The lists remain
+available as a fallback for older bindings. Edge counts also keep line-only
+markers in the displayed compound. The renderer guards
 against a real FreeCAD re-entrancy quirk (querying a material's own
 appearance can synchronously re-fire `updateData()` for that same property
 before the original call returns, which would otherwise recurse until the
