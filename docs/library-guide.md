@@ -22,13 +22,20 @@ An HVAC library is any directory under a configured search path (by default
 containing a `library.json` manifest. `HVACLibraryRegistry.scan_path` auto-
 discovers every such directory; there's no separate registration step.
 
-Three libraries ship today:
+Workbench activation can start reading and validating these JSON files in
+the background. The first registry lookup publishes the definitions and any
+warnings. Geometry and feature generators run when FreeCAD needs to build
+an object. See [Workbench startup and preloading](../ARCHITECTURE.md#workbench-startup-and-preloading).
+
+Four libraries ship today.
 
 - **`builtin_basic`** -- generic types, always available.
 - **`smacna`** -- SMACNA-based sheet-metal duct and fitting types (sheet
   thickness, insulation, flanges), the ones meant for day-to-day modeling.
 - **`samples`** -- not for modeling; a minimal working example of each
   geometry backend (section 4).
+- **`fcstd_ducts`** supplies ducts and fittings built from parametric FreeCAD
+  templates.
 
 Both `builtin_basic` and `smacna` are data only: their type-defs point at
 the addon's shared fitting modules (`shared:` prefix, section 4.4), so
@@ -225,6 +232,13 @@ generator) gets the same builders through the API instead of a type-def:
 (names in `HVACLibraryAPI.STANDARD_FITTINGS`), and
 `api.build_layered_fitting(context, envelope_builder, connection_lengths)`
 to give a custom shape the same layer treatment.
+
+Fittings whose geometry and feature generators all use the `shared:` prefix
+can reuse saved shapes and trims when reopened with the same inputs. This
+uses the existing type definition and context, so library authors supply the
+same geometry and trim outputs as for a fresh build. PartScripts, static
+assets, and library-owned generators continue to build normally on restore.
+See [Reopening a saved network](../ARCHITECTURE.md#reopening-a-saved-network).
 
 ### 4.5 Connection lengths without building
 
@@ -514,3 +528,9 @@ after its type id. The full rules are in
   API name; the tests fail while either page is stale.
 - **The GUI**: shapes still need a look in FreeCAD; no script sees a face
   that is valid but wrong.
+- **Library edits**. After editing type definitions, run `Gui.runCommand("HVAC_ReloadLibraries")`
+  in the FreeCAD Python console with HVAC active. It rereads the files and
+  requests new fitting geometry in the active document. Restart FreeCAD to
+  pick up changes to already-imported shared or legacy generator modules.
+  PartScripts have a file-aware loader that can reload an edited script on
+  the next build.

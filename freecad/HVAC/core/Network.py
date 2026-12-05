@@ -939,14 +939,14 @@ class DuctNetwork:
         net.Document.recompute()
         return True
 
-    def removeGeometryObject(self, obj):
-        """Remove a derived geometry object from the Geometry folder and document."""
+    def removeGeometryObject(self, obj, components=None):
+        """Remove derived geometry, reusing any indexed children when deleting a junction."""
         net = self.Object
         # A junction owns its DuctComponent children -- deleting one must
         # cascade to delete them too, or they'd be left as orphaned objects
         # with a dangling ParentJunctionName.
         if hvaclib.isDuctJunction(obj) and getattr(obj, "Proxy", None):
-            for comp in list(obj.Proxy.getComponents()):
+            for comp in obj.Proxy.getComponents() if components is None else components:
                 self.removeGeometryObject(comp)
         if (hvaclib.isDuctSegment(obj) or hvaclib.isDuctJunction(obj) or hvaclib.isDuctComponent(obj)) and getattr(
             obj, "Proxy", None
@@ -988,9 +988,11 @@ class DuctNetwork:
         return junctions
 
     def collectComponentObjects(self):
-        """{parent_junction_name: [component_obj, ...]}, Primary-first then
-        Inline grouped by AttachedEdgeKey/PortSequence -- built once per
-        sync so syncJunctionComponents doesn't rescan Geometry per node."""
+        """Index the current Geometry folder by ParentJunctionName in one pass.
+
+        Each result lists the Primary first, then Inline components by edge and PortSequence.
+        Use it for the current sync stage, since FreeCAD can add, remove or restore objects later.
+        """
         net = self.Object
         by_parent = {}
         geometry = getattr(net, "Geometry", None)
@@ -1698,7 +1700,7 @@ class DuctNetwork:
         # Remove old junctions
         for junction_obj in list(existing_junctions.values()):
             if junction_obj not in live_objs:
-                self.removeGeometryObject(junction_obj)
+                self.removeGeometryObject(junction_obj, components_by_parent.get(junction_obj.Name, ()))
                 changed = True
 
         return changed
@@ -1865,10 +1867,10 @@ class DuctNetwork:
                 changed = True
                 rebuild = True
 
-        # Build the ordered chain and write each component's local ports
-        # (only the ports that changed are written, and a written property
-        # marks its component for recompute by itself).
-        junction_obj.Proxy.composeComponents()
+        # Use the updated membership after adding the Primary and dropping obsolete children.
+        # A changed port property will mark its own component for recompute.
+        components = [primary, *inline_components]
+        junction_obj.Proxy.composeComponents(components)
 
         # A component's geometry depends on its own properties and ports
         # (FreeCAD marks it when either is written) and on its junction's
@@ -1878,7 +1880,7 @@ class DuctNetwork:
         # touching every component on every sync rebuilt the whole network
         # for any edit.
         if rebuild:
-            for comp in junction_obj.Proxy.getComponents():
+            for comp in components:
                 comp.touch()
 
         return changed
@@ -1950,56 +1952,56 @@ class DuctNetwork:
         """
         Refresh every live junction's aggregate ConnectionLengthsJson from
         its component chain (see DuctJunction.aggregateConnectionLengths).
-        Run after a recompute so each component's own execute() has had a
-        chance to write its own ConnectionLengthsJson first.
+        Run after recompute so each fitting has checked its saved trims or written new ones.
         """
+        # Collect the live objects again after sync and recompute may have changed membership.
+        components_by_parent = self.collectComponentObjects()
         for junction_obj in self.collectJunctionObjects().values():
             proxy = getattr(junction_obj, "Proxy", None)
             if proxy is not None and hasattr(proxy, "aggregateConnectionLengths"):
-                proxy.aggregateConnectionLengths()
+                proxy.aggregateConnectionLengths(components_by_parent.get(junction_obj.Name, ()))
 
     def _runDeferredSync(self, force_recompute=False):
+        """Update route data, resolve fittings, then apply their trims to the ducts."""
         obj = self.Object
         self._sync_scheduled = False
 
-        if obj is None or obj.Document is None:
+        try:
+            doc = obj.Document if obj is not None else None
+        except ReferenceError:
+            # A queued timer can outlive the document, and its deleted object wrapper raises here.
             return
-        if self._sync_in_progress:
+        if doc is None or self._sync_in_progress:
             return
 
         self._sync_in_progress = True
         rebuild_all = bool(getattr(self, "_rebuild_all", False))
         self._rebuild_all = False
         force_recompute = force_recompute or rebuild_all
+        # Limit fitting reuse to the restore pass. An explicit library reload requests new geometry.
+        self._reuse_restored_geometry = self._initial_sync and not rebuild_all
         try:
             if self._initial_sync:
-                # Do not run junction update on initial sync since edge tags will not be updated in segments
-                # Doing so will clear all junctions since edges could not be found
-
-                # Get parser for syncing virtual junctions
+                # Remap the saved virtual junctions before building the parser's final node groups.
                 parser = self.getParser(rebuild=True, set_node_groups=False)
-                # Update VirtualJunction keys
                 self.syncVirtualJunctions(parser, initial_sync=True)
-                # Rebuild parser after syncing virtual junctions
                 parser = self.getParser(rebuild=True)
 
-                # Stage 1: Sync segments first to update edge data after document reload
+                # Stage 1. Update segment edge data before classifying junctions after reload.
                 self.syncSegments(parser, initial_sync=True)
-                obj.Document.recompute()
+                doc.recompute()
 
-                # Stage 2: Sync junctions/components, so that each component's
-                # execute() writes its own ConnectionLengthsJson
+                # Stage 2. Compose the current ports before fittings check or rebuild their saved results.
                 self.syncJunctions(parser, initial_sync=True)
                 # Ducts drawn to equipment / custom fitting ports attach to them.
                 self.autoAttach(parser)
-                obj.Document.recompute()
-                # Aggregate each junction's ConnectionLengthsJson from its
-                # now-computed component chain, for Stage 3 to consume.
+                doc.recompute()
+                # Read trims from the live components after their saved or rebuilt geometry is ready.
                 self.aggregateAllConnectionLengths()
 
-                # Stage 3: Sync segments which consume the junction trim data
+                # Stage 3. Update the final duct ends from the junction trim data.
                 self.syncSegments(parser, initial_sync=False)
-                obj.Document.recompute()
+                doc.recompute()
 
             else:
                 # Get parser
@@ -2012,7 +2014,7 @@ class DuctNetwork:
                 # Stage 1: Sync segments first to update edge data
                 changed_segments = self.syncSegments(parser, initial_sync=False)
                 if changed_segments or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
 
                 # Stage 2: Sync junctions/components, for creating ports; so
                 # that each component's execute() writes its own
@@ -2021,7 +2023,7 @@ class DuctNetwork:
                 # Ducts drawn to equipment / custom fitting ports attach to them.
                 changed_junctions = self.autoAttach(parser) or changed_junctions
                 if changed_junctions or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
                 # Aggregate each junction's ConnectionLengthsJson from its
                 # now-computed component chain, for Stage 3 to consume.
                 self.aggregateAllConnectionLengths()
@@ -2029,7 +2031,7 @@ class DuctNetwork:
                 # Stage 3: Sync segments which consume the junction trim data
                 changed_segments = self.syncSegments(parser, initial_sync=False)
                 if changed_segments or force_recompute:
-                    obj.Document.recompute()
+                    doc.recompute()
 
             self._initial_sync = False
 
@@ -2044,6 +2046,7 @@ class DuctNetwork:
             FreeCAD.Console.PrintError(traceback.format_exc())
             FreeCAD.Console.PrintError("HVAC - Failed to update network '{}': {}\n".format(obj.Label, err))
         finally:
+            self._reuse_restored_geometry = False
             self._sync_in_progress = False
 
     @staticmethod

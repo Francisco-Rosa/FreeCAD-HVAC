@@ -8,6 +8,7 @@ DuctComponent.
 """
 
 import json
+from types import SimpleNamespace
 
 import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
 import pytest
@@ -137,6 +138,54 @@ def _port(edge_key, segment_end, flow_into_junction):
         "section_params": {"Diameter": 200.0},
         "flow_into_junction": flow_into_junction,
     }
+
+
+@pytest.mark.parametrize(
+    "case", ["unchanged", "legacy", "changed_inputs", "missing_layer", "missing_shape", "changed_trims", "normal_edit"]
+)
+def test_execute_reuses_current_saved_geometry_only_during_restore(monkeypatch, case):
+    shape = SimpleNamespace(isNull=lambda: False)
+    empty_shape = SimpleNamespace(isNull=lambda: True)
+    obj = FakeDuctObj()
+    obj.LibraryId = "smacna"
+    obj.TypeId = "through_elbow_rectangular"
+    obj.ComponentRole = "Primary"
+    obj.ParentJunctionName = ""
+    obj.LocalPortsJson = json.dumps([_port("A", "end", True), _port("B", "start", False)])
+    obj.ConnectionLengthsJson = '[{"edge_key":"A","segment_end":"end","length":10.0}]'
+    obj.Label = "Component"
+    obj.Document = SimpleNamespace(Restoring=False, getObject=lambda _: None)
+    _give_single_implicit_layer(obj)
+    obj.ConstructionFeatureIds = []
+    obj.Shape = shape
+    obj.Layer_shape_Shape = shape
+    network = SimpleNamespace(Proxy=SimpleNamespace(_reuse_restored_geometry=case != "normal_edit"))
+    monkeypatch.setattr(component_mod.hvaclib, "getOwnerNetwork", lambda _: network)
+    monkeypatch.setattr(
+        component_mod, "shared_geometry_key", lambda *_: "different" if case == "changed_inputs" else "original"
+    )
+    registry = _FakeRegistry(_FakeTypeDef([]), {"layers": {"shape": {"shape": shape}}})
+    _patch_registry(monkeypatch, registry)
+    dc = _bare_component(obj)
+    dc._saved_geometry_key = dc._geometryStateKey(obj, "original")
+    state = dc.dumps()
+    dc.loads(None if case == "legacy" else state)
+
+    if case == "missing_layer":
+        obj.Layer_shape_Shape = empty_shape
+    elif case == "missing_shape":
+        obj.Shape = empty_shape
+    elif case == "changed_trims":
+        obj.ConnectionLengthsJson = "[]"
+
+    dc.execute(obj)
+
+    if case == "unchanged":
+        assert registry.last_context is None
+        assert dc.dumps() == state
+        assert obj.Shape is shape
+    else:
+        assert registry.last_context is not None
 
 
 def test_execute_applies_computed_properties_to_matching_object_property(monkeypatch):

@@ -176,6 +176,6 @@ IFC export is optional. It needs IfcOpenShell and the BIM workbench (see [Featur
 
 ## For developers
 
-How the workbench is put together (module responsibilities, the sync and execute flow, the airflow and sizing
-solvers, library type selection) is in [`ARCHITECTURE.md`](ARCHITECTURE.md). Coding and testing rules are in
-[`AGENTS.md`](AGENTS.md). Unit tests: `python3 -m pytest -q tests` from the repository root.
+[`ARCHITECTURE.md`](ARCHITECTURE.md) describes the workbench, library type selection, and the sync and analysis flows.
+See [Checking performance changes](ARCHITECTURE.md#checking-performance-changes) for startup, restore, and sync benchmarks.
+Coding and testing rules are in [`AGENTS.md`](AGENTS.md). Run `python3 -m pytest -q tests` from the repository root.

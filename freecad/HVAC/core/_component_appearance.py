@@ -29,28 +29,18 @@ Feature_<id>_Shape, on a single ViewProvider/FeaturePython object, using
 FreeCAD's own native per-face appearance mechanism instead of a custom Coin
 scene graph:
 
-    Step 1: Shape is always Part.makeCompound([layer shapes in
-            obj.ConstructionLayerIds order, then feature shapes in
-            obj.ConstructionFeatureIds order]) (see core/_geometry_apply.py).
-            Each Layer_<id>_Shape/Feature_<id>_Shape is one of the very
-            shapes that compound was built from, so
-            len(Layer_<id>_Shape.Faces)/len(Feature_<id>_Shape.Faces) is
-            the compound's real, exact per-layer/per-feature face
-            partition -- not a guessed or hardcoded split.
-    Step 2: build one appearance entry per face, walking layers then
-            features in those same declared orders -- each layer's own
-            faces get its own Layer_<id>_Material's appearance. A feature
-            has no material of its own (see core/_construction_schema.py);
-            it visually inherits its host layer's own appearance when
-            "visible" (per its own visible_parameter, if declared),
-            otherwise a fully-transparent override -- the mechanism behind
-            "hide a feature without regenerating geometry": the feature's
-            visible_parameter is marked Prop_NoRecompute (see
-            core/_construction_schema.py), so changing it re-fires this
-            module's updateData() trigger without ever touching Shape.
-    Step 3: assign that per-face list to ViewObject.ShapeAppearance (the
-            native per-face App::Material list FreeCAD >= 1.0 renders
-            with).
+    Step 1. Compose Shape from the shown layers in ConstructionLayerIds
+            order, then the shown features in ConstructionFeatureIds order.
+            The individual shape properties keep the complete geometry.
+    Step 2. Count faces on the same shapes in the same order to get their
+            exact face ranges in the compound. Each layer uses its own
+            material, and a visible feature inherits its host layer's.
+    Step 3. Assign one entry per face to ViewObject.ShapeAppearance, the
+            native per-face App::Material list FreeCAD renders with.
+
+Changing a feature's visible_parameter updates the displayed compound.
+Prop_NoRecompute on that property keeps the underlying fitting geometry
+from being regenerated for a visibility change.
 
 Best-effort throughout: an unassigned/unrecognized material never raises,
 it just leaves that layer's faces at FreeCAD's own default appearance.
@@ -153,8 +143,8 @@ def displayed_parts(obj, hidden=None):
     return parts
 
 
-# The (kind, id) list each object's Shape was last built from, so a re-render
-# only rebuilds the displayed compound when what is shown actually changed.
+# Remember the ordered parts and their face and edge counts so appearance
+# updates can reuse the displayed compound when its contents still match.
 _display_keys = {}
 
 
@@ -241,23 +231,23 @@ def _has_geometry(shape):
 
 
 def _edge_count(shape):
-    if shape is None:
-        return 0
-    try:
-        if shape.isNull():
-            return 0
-        return len(shape.Edges)
-    except Exception:
-        return 0
+    return _subshape_count(shape, "Edge")
 
 
 def _face_count(shape):
-    if shape is None:
-        return 0
+    return _subshape_count(shape, "Face")
+
+
+def _subshape_count(shape, element):
+    """Count subshapes without allocating Python wrappers when FreeCAD supports it."""
     try:
-        if shape.isNull():
+        if shape is None or shape.isNull():
             return 0
-        return len(shape.Faces)
+        try:
+            return shape.countElement(element)
+        except (AttributeError, NotImplementedError):
+            # Older shape bindings still expose the Faces and Edges lists.
+            return len(getattr(shape, element + "s"))
     except Exception:
         return 0
 

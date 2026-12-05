@@ -39,10 +39,14 @@ Three main pieces:
     how the rest of the addon reaches this registry.
 """
 
+import hashlib
 import importlib
 import json
 import os
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from functools import cache
+from pathlib import Path
 
 import FreeCAD
 
@@ -120,6 +124,44 @@ VALID_SELECTION_KINDS = {SELECTION_KIND_MODEL, SELECTION_KIND_PLACEHOLDER, SELEC
 # solver (analysis/flow.py). "" means the type-def doesn't prescribe one at
 # all (the user's own FlowBoundary choice, default "Auto", is left alone).
 VALID_FLOW_BOUNDARIES = {"", "Auto", "Fixed", "Closed"}
+
+
+@cache
+def _shared_geometry_revision():
+    """Fingerprint shared geometry code once per process."""
+    # Include helper modules because changing one can change a fitting with the same type definition.
+    root = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*.py")):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def shared_geometry_key(type_def, context):
+    """Fingerprint the inputs of a shared fitting build so restore can check them again."""
+    # Restrict reuse to shared generators and features with known source dependencies.
+    geometry = getattr(type_def, "geometry", None)
+    if getattr(geometry, "backend", "") != GEOMETRY_BACKEND_GENERATOR:
+        return None
+    if not (type_def.generator_module or "").startswith(SHARED_MODULE_PREFIX):
+        return None
+    if any(not (feature.module or "").startswith(SHARED_MODULE_PREFIX) for feature in type_def.features):
+        return None
+
+    # Include the resolved inputs, type definition and FreeCAD build in the key.
+    inputs = dict(context)
+    inputs.pop("obj", None)
+    try:
+        inputs["center_point"] = HVACLibraryAPI.xyz(inputs["center_point"])
+        data = [_shared_geometry_revision(), list(FreeCAD.Version()), asdict(type_def), inputs]
+        encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (OSError, TypeError, ValueError):
+        # If the inputs cannot be checked on restore, the fitting needs a normal build.
+        return None
+    return hashlib.sha256(encoded).hexdigest()
 
 
 @dataclass
@@ -641,8 +683,10 @@ class HVACLibraryRegistry:
         self._active_library_id = None
         self._loaded = False
         self._search_paths = []
+        self._preload_future = None
 
     def clear(self):
+        self._discard_preload()
         self._libraries = {}
         self._active_library_id = None
         self._loaded = False
@@ -1096,18 +1140,56 @@ class HVACLibraryRegistry:
         return func(context)
 
     def set_search_paths(self, paths):
-        self._search_paths = [p for p in (paths or []) if p]
+        search_paths = [p for p in (paths or []) if p]
+        if search_paths != self._search_paths:
+            self._discard_preload()
+            self._search_paths = search_paths
 
     def add_search_path(self, path):
         if path and path not in self._search_paths:
+            self._discard_preload()
             self._search_paths.append(path)
+
+    def preload(self):
+        """Start discovery ahead of the first lookup, which publishes the results."""
+        if self._loaded or self._preload_future is not None or not self._search_paths:
+            return
+
+        # Give the worker a snapshot of the search paths. It reads and validates JSON only.
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="HVACLibraries")
+        try:
+            self._preload_future = executor.submit(self._discover_libraries, tuple(self._search_paths))
+        except RuntimeError:
+            # A missing worker leaves the regular synchronous load available.
+            pass
+        finally:
+            # Let the worker finish this one job and exit while the workbench continues opening.
+            executor.shutdown(wait=False)
+
+    def _discard_preload(self):
+        """Drop pending results when a new search is required, even if the scan is already running."""
+        if self._preload_future is not None:
+            self._preload_future.cancel()
+            self._preload_future = None
 
     def ensure_loaded(self):
         """Load libraries once, on first use -- a no-op on every call after the first."""
         if self._loaded:
             return
 
-        self.scan_paths()
+        # The first caller uses the pending scan, waiting for it if the worker is still reading.
+        future = self._preload_future
+        self._preload_future = None
+        if future is None:
+            self.scan_paths()
+        else:
+            try:
+                discovered = future.result()
+            except Exception:
+                # A failed preload gets a fresh synchronous scan through the usual path.
+                self.scan_paths()
+            else:
+                self._replace_discovered_libraries(discovered)
 
         if not self._libraries:
             FreeCAD.Console.PrintError("HVAC - No HVAC libraries found in configured search paths.\n")
@@ -1115,31 +1197,49 @@ class HVACLibraryRegistry:
         self._loaded = True
 
     def scan_paths(self):
-        """Forget every previously-loaded library and scan all search paths again from scratch."""
+        """Scan the configured search paths again and replace the registry's libraries."""
+        self._discard_preload()
+        self._replace_discovered_libraries(self._discover_libraries(self._search_paths))
+
+    def _replace_discovered_libraries(self, discovered):
         self._libraries = {}
         self._active_library_id = None
-
-        for root in self._search_paths:
-            self.scan_path(root)
+        self._register_discovered_libraries(discovered)
 
     def scan_path(self, root_path):
         """Treat every subfolder of root_path as one candidate library and try to load it."""
-        if not root_path or not os.path.isdir(root_path):
-            return
+        self._register_discovered_libraries(self._discover_libraries([root_path]))
 
-        for entry in sorted(os.listdir(root_path)):
-            lib_dir = os.path.join(root_path, entry)
-            if not os.path.isdir(lib_dir):
+    def _discover_libraries(self, search_paths):
+        """Read library data and collect warnings without changing live state or calling FreeCAD."""
+        libraries = []
+        warnings = []
+        for root_path in search_paths:
+            if not root_path or not os.path.isdir(root_path):
                 continue
-            try:
-                lib = self.load_library_from_folder(lib_dir)
-                if lib is not None:
-                    self.register_library(lib)
-            except Exception as e:
-                # One bad library shouldn't block the others from loading.
-                FreeCAD.Console.PrintWarning("HVAC - Failed to load library from '{}': {}\n".format(lib_dir, e))
+            for entry in sorted(os.listdir(root_path)):
+                lib_dir = os.path.join(root_path, entry)
+                if not os.path.isdir(lib_dir):
+                    continue
+                try:
+                    lib = self.load_library_from_folder(lib_dir)
+                    if lib is not None:
+                        libraries.append(lib)
+                except Exception as exc:
+                    # Keep scanning so one broken library leaves the others available.
+                    warnings.append("HVAC - Failed to load library from '{}': {}\n".format(lib_dir, exc))
+        return libraries, warnings
+
+    def _register_discovered_libraries(self, discovered):
+        # Update live state and report warnings on the caller's thread after discovery.
+        libraries, warnings = discovered
+        for library in libraries:
+            self.register_library(library)
+        for warning in warnings:
+            FreeCAD.Console.PrintWarning(warning)
 
     def reload(self):
+        self._discard_preload()
         self._loaded = False
         self.ensure_loaded()
 

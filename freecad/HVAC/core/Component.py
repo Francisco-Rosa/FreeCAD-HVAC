@@ -30,6 +30,7 @@ Shape. See DuctJunction.composeComponents() for how a junction assembles and
 positions its children's local ports each sync.
 """
 
+import hashlib
 import json
 import traceback
 
@@ -41,6 +42,7 @@ from PySide.QtCore import QT_TRANSLATE_NOOP
 
 translate = FreeCAD.Qt.translate
 
+from ..library.Library import shared_geometry_key
 from ..library.library_api import HVACLibraryAPI
 from ..utils import hvaclib
 from . import Construction as _construction
@@ -97,15 +99,21 @@ class DuctComponent:
         _construction_schema.normalize_material_properties(obj)
 
     def dumps(self):
-        return None
+        """Save the key beside the shapes and trims persisted by FreeCAD."""
+        key = getattr(self, "_saved_geometry_key", None)
+        return {"geometry_key": key} if key else None
 
     def loads(self, state):
-        pass
+        # Older files carry no key. Compare any saved key only once the fitting has its current inputs.
+        self._saved_geometry_key = state.get("geometry_key") if isinstance(state, dict) else None
+        self._restored_geometry_key = self._saved_geometry_key
 
     def execute(self, obj):
         # Values this rebuild writes back (computed sizes, narrowed choices)
         # are not user edits: onChanged must not re-sync the network for them.
         self._executing = True
+        # A failed build or an early return must leave no key for an unverified result.
+        self._saved_geometry_key = None
         try:
             self._execute(obj)
         finally:
@@ -209,6 +217,13 @@ class DuctComponent:
             if equipment_port is not None:
                 context["equipment_port"] = equipment_port
 
+            # Step 1. Check the saved result against the current build inputs during restore.
+            inputs_key = shared_geometry_key(type_def, context)
+            if self._reuseRestoredGeometry(obj, inputs_key):
+                return
+
+            # Step 2. Retire the old key before a fresh build replaces the saved shapes or trims.
+            self._restored_geometry_key = None
             result = reg.build_geometry(library_id, type_def, context)
             _geometry_apply.apply_geometry_result(obj, result)
             lengths = result.connection_lengths
@@ -226,6 +241,8 @@ class DuctComponent:
 
             if getattr(obj, "GeometryError", ""):
                 obj.GeometryError = ""
+            # Step 3. Record the new key only after storing the geometry and its outputs.
+            self._saved_geometry_key = self._geometryStateKey(obj, inputs_key)
 
         except Exception as e:
             message = str(e) or e.__class__.__name__
@@ -236,6 +253,45 @@ class DuctComponent:
             )
             FreeCAD.Console.PrintMessage(traceback.format_exc())
             self._applyFallback(obj, ports)
+
+    def _reuseRestoredGeometry(self, obj, inputs_key):
+        """Keep the saved geometry when the first restore checks confirm it is current."""
+        saved = getattr(self, "_restored_geometry_key", None)
+        if saved is None or inputs_key is None:
+            return False
+
+        # FreeCAD can execute the object during file restore and again during the queued network sync.
+        # Both passes may reuse the saved result. Later edits and explicit reloads run the builder.
+        network = hvaclib.getOwnerNetwork(obj)
+        restoring = getattr(obj.Document, "Restoring", False) or getattr(
+            getattr(network, "Proxy", None), "_reuse_restored_geometry", False
+        )
+        if not restoring or self._geometryStateKey(obj, inputs_key) != saved:
+            return False
+        self._saved_geometry_key = saved
+        return True
+
+    @staticmethod
+    def _geometryStateKey(obj, inputs_key):
+        """Record the build inputs, available shapes and trims of a successful result."""
+        if inputs_key is None or getattr(obj, "GeometryError", ""):
+            return None
+        try:
+            if obj.Shape.isNull():
+                return None
+            lengths = json.loads(obj.ConnectionLengthsJson)
+            if not isinstance(lengths, list):
+                return None
+            # Some layers or features can be empty by design. Compare which shape properties are populated.
+            shape_properties = [_construction_schema.shape_property_name(i) for i in obj.ConstructionLayerIds]
+            shape_properties.extend(
+                _construction_schema.feature_shape_property_name(i) for i in obj.ConstructionFeatureIds
+            )
+            has_shapes = [(name, not getattr(obj, name).isNull()) for name in shape_properties]
+            data = json.dumps([inputs_key, lengths, has_shapes], sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _applyFallback(obj, ports):

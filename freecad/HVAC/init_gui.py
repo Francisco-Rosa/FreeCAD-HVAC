@@ -24,9 +24,13 @@
 __title__ = "Gui initialization module for HVAC Workbench."
 __author__ = "Francisco Rosa, Manu Varkey"
 
+import sys
+from importlib import import_module
+
 import FreeCAD
 import FreeCADGui as Gui
 from PySide.QtCore import QT_TRANSLATE_NOOP, QTimer
+from PySide.QtWidgets import QApplication
 
 translate = FreeCAD.Qt.translate
 
@@ -57,6 +61,9 @@ class HVAC(Gui.Workbench):
         from .ui import Command
 
         self.watchers = []
+        self._materials_preloaded = False
+        self._draft_preload_pending = False
+        self._draft_preload_attempted = False
 
         # Groups: network (create, edit, defaults, renumber, analysis);
         # routing; base geometry; component editing; display and selection.
@@ -115,6 +122,10 @@ class HVAC(Gui.Workbench):
 
     def Activated(self):
         """This function is executed whenever the workbench is activated"""
+        # Start reading type definitions in the background while the workbench opens.
+        hvaclib.HVACLibraryService.preload_libraries()
+        # Give the window time to update before doing native material I/O on the GUI thread.
+        QTimer.singleShot(250, self._preload_materials)
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench loaded") + "\n")
         self.refreshWatchers()
         FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench - Watchers set") + "\n")
@@ -123,6 +134,48 @@ class HVAC(Gui.Workbench):
         from PySide import QtCore
         QtCore.QTimer.singleShot(0, self.attachToolbarDropdowns)
         return
+
+    def _can_preload_gui(self):
+        """Recheck the workbench and view after the preload timer fires."""
+        workbench = Gui.activeWorkbench()
+        doc = Gui.ActiveDocument
+        return (
+            workbench is not None
+            and workbench.name() == hvaclib.WORKBENCH_NAME
+            and QApplication.activeModalWidget() is None
+            and not Gui.Control.activeDialog()
+            and not (doc and doc.getInEdit())
+            and not getattr(FreeCAD.ActiveDocument, "Restoring", False)
+        )
+
+    def _preload_materials(self):
+        if not self._materials_preloaded and self._can_preload_gui():
+            self._materials_preloaded = True
+            # One lookup initializes FreeCAD's material manager for later network defaults.
+            hvac_materials.get_unassigned_material()
+
+    def _schedule_draft_preload(self):
+        if self._draft_preload_pending or self._draft_preload_attempted or "Draft" in sys.modules:
+            return
+        # Warm Draft once an active network makes routing likely.
+        if hvaclib.activeHVACNetwork() is not None:
+            self._draft_preload_pending = True
+            QTimer.singleShot(500, self._preload_draft)
+
+    def _preload_draft(self):
+        self._draft_preload_pending = False
+        if not self._can_preload_gui() or hvaclib.activeHVACNetwork() is None:
+            return
+        if "Draft" in sys.modules or "DraftWorkbench" not in Gui.listWorkbenches():
+            return
+
+        # Import only Draft's core module. DraftTools initializes the working plane and can
+        # show the grid, so the routing command leaves that import to Draft activation.
+        self._draft_preload_attempted = True
+        try:
+            import_module("Draft")
+        except Exception as exc:
+            FreeCAD.Console.PrintLog(f"HVAC - Draft preloading failed: {exc}\n")
 
     def attachToolbarDropdowns(self):
         from .ui import Toolbar
@@ -154,6 +207,8 @@ class HVAC(Gui.Workbench):
         except Exception:
             pass
         self.setWatchers()
+        # Creating or activating a network updates the watchers and makes routing available.
+        self._schedule_draft_preload()
         
     def setWatchers(self):
         
