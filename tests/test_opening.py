@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-FileNotice: Part of the HVAC addon.
+
+################################################################################
+#                                                                              #
+#   Copyright (c) 2026 Francisco Rosa                                          #
+#                                                                              #
+#   This addon is free software; you can redistribute it and/or modify it      #
+#   under the terms of the GNU Lesser General Public License as published      #
+#   by the Free Software Foundation; either version 2.1 of the License, or     #
+#   (at your option) any later version.                                        #
+#                                                                              #
+#   This addon is distributed in the hope that it will be useful,              #
+#   but WITHOUT ANY WARRANTY; without even the implied warranty of             #
+#   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.                       #
+#                                                                              #
+#   See the GNU Lesser General Public License for more details.                #
+#                                                                              #
+#   You should have received a copy of the GNU Lesser General Public           #
+#   License along with this addon. If not, see https://www.gnu.org/licenses    #
+#                                                                              #
+################################################################################
+
+"""Opening sizing, source validation and BIM references."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from freecad.HVAC.core.Construction import ConstructionLayer
+from freecad.HVAC.core.Opening import HVACOpening, find_opening, section
+
+
+def duct(profile):
+    layers = [
+        ConstructionLayer("liner", ["acoustic_liner"], thickness_mm=4),
+        ConstructionLayer("shell", ["structural_shell"], thickness_mm=1),
+        ConstructionLayer("insulation", ["thermal_insulation"], thickness_mm=25),
+    ]
+    construction = SimpleNamespace(layers=lambda: layers)
+    return SimpleNamespace(
+        Profile=profile,
+        PathKind="straight",
+        Width=400,
+        Height=250,
+        Diameter=300,
+        Proxy=SimpleNamespace(getConstruction=lambda: construction),
+    )
+
+
+@pytest.mark.parametrize("profile", ["Rectangular", "Oval"])
+def test_sizing_uses_full_construction_and_clearance_per_side(profile):
+    assert section(duct(profile), "Automatic", 25, True) == (profile, {"Width": 510, "Height": 360})
+
+
+def test_omitting_insulation_keeps_shell_and_liner():
+    assert section(duct("Circular"), "Automatic", 0, False) == ("Circular", {"Diameter": 310})
+
+
+def test_forced_profiles_enclose_source():
+    assert section(duct("Circular"), "Rectangular", 10, True) == ("Rectangular", {"Width": 380, "Height": 380})
+    assert section(duct("Oval"), "Circular", 10, True) == ("Circular", {"Diameter": 480})
+    assert section(duct("Rectangular"), "Circular", 10, True)[1]["Diameter"] == pytest.approx((480**2 + 330**2) ** 0.5)
+
+
+def test_invalid_or_missing_segment():
+    source = duct("Circular")
+    with pytest.raises(ValueError):
+        section(source, "Automatic", -1, True)
+    source.PathKind = "curved"
+    for invalid in [source, None, duct("Unknown")]:
+        with pytest.raises(ValueError):
+            section(invalid, "Automatic", 5, True)
+
+
+def test_enable_keeps_other_subtractions_and_prevents_duplicates():
+    other = object()
+    host = SimpleNamespace(Subtractions=[other])
+    opening = SimpleNamespace(
+        Proxy=HVACOpening.__new__(HVACOpening),
+        OpeningHost=host,
+        Document=SimpleNamespace(Restoring=False),
+        Enabled=True,
+    )
+    source = SimpleNamespace(InList=[other, opening])
+    for _ in range(2):
+        opening.Proxy.onChanged(opening, "Enabled")
+    assert host.Subtractions == [other, opening]
+    opening.Enabled = False
+    opening.Proxy.onChanged(opening, "Enabled")
+    assert host.Subtractions == [other]
+    assert find_opening(source, host) is opening

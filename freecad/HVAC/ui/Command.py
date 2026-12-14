@@ -36,6 +36,7 @@ translate = FreeCAD.Qt.translate
 from ..core import Network
 from ..utils import hvaclib
 from . import Observer
+from .Opening import CommandCreateOpening, CommandRemoveOpening
 
 #=================================================
 # Helper functions
@@ -1875,6 +1876,8 @@ if FreeCAD.GuiUp:
     FreeCAD.Gui.addCommand('HVAC_SizeDucts', CommandSizeDucts())
     FreeCAD.Gui.addCommand('HVAC_ResetTypesToDefaults', CommandResetTypesToNetworkDefaults())
     FreeCAD.Gui.addCommand('HVAC_RenumberNetwork', CommandRenumberNetwork())
+    FreeCAD.Gui.addCommand("HVAC_CreateOpening", CommandCreateOpening())
+    FreeCAD.Gui.addCommand("HVAC_RemoveOpening", CommandRemoveOpening())
     FreeCAD.Gui.addCommand('HVAC_ExportIFC', CommandExportIFC())
     FreeCAD.Gui.addCommand('HVAC_SelectAllSegments', CommandSelectAllSegments())
     FreeCAD.Gui.addCommand('HVAC_SelectAllComponents', CommandSelectAllComponents())

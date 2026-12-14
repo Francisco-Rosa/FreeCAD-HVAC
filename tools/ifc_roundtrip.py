@@ -6,13 +6,14 @@ Headless IFC round trip (ROADMAP design 6.8, owner answer (f)).
 
 Builds a small supply network in FreeCAD (an AHU-side source, a run with an
 elbow, a tee, a damper and two diffusers, insulated SMACNA ducts), calculates
-it, exports it to IFC twice, reopens the files with ifcopenshell and checks:
+it, exports it twice alone and once with a BIM wall, then checks the IFC files:
 
 - every duct and fitting is there with the right IFC class;
 - GUIDs are the same in both exports;
 - every element has its ports, and the ports are connected;
 - one distribution system holds the elements;
-- insulation layers are separate IfcCovering elements.
+- insulation layers are separate IfcCovering elements;
+- one parametric opening cuts the wall and survives as a placed IFC void.
 
 Run inside freecadcmd (FreeCAD's own Python), from the repository root:
 
@@ -281,9 +282,44 @@ def main(argv):
     # files by GUID so duplicate visible layers or lost products are detected.
     import ifcopenshell
 
-    wall = Arch.makeWall(length=5000, width=200, height=4500)
+    wall = Arch.makeWall(length=8000, width=200, height=4500)
     wall.Placement.Base.y = 1500
     doc.recompute()
+    from freecad.HVAC.core.Opening import create_opening, remove_opening
+
+    run = next(
+        segment
+        for segment in net.Proxy.collectSegmentObjects().values()
+        if segment.EffectiveStartPoint.y < 1500 < segment.EffectiveEndPoint.y
+    )
+    uncut = wall.Shape.Volume
+    hole = create_opening(run, wall)
+    original_volume = wall.Shape.Volume
+    if original_volume >= uncut:
+        failures.append("wall was not cut")
+    # The opening must follow the actual segment without another command.
+    old_offset = run.Offset
+    old_diameter = float(run.Diameter)
+    old_hole_diameter = float(hole.Diameter)
+    run.Offset = FreeCAD.Vector(120, 0, 0)
+    run.Diameter = old_diameter + 50
+    doc.recompute()
+    if abs(hole.Shape.BoundBox.Center.x - 3120) > 0.01 or abs(float(hole.Diameter) - old_hole_diameter - 50) > 0.01:
+        failures.append("opening did not follow the duct edit")
+    run.Diameter = old_diameter
+    run.Offset = old_offset
+    hole.Clearance = 45
+    doc.recompute()
+    if wall.Shape.Volume >= original_volume:
+        failures.append("clearance did not enlarge the opening")
+    hole.Enabled = False
+    doc.recompute()
+    if abs(wall.Shape.Volume - uncut) > 1e-3:
+        failures.append("disabling the opening did not restore the wall")
+    hole.Enabled = True
+    hole.Clearance = 25
+    doc.recompute()
+
     combined_path = os.path.join(out_dir, "combined.ifc")
     export_networks([net], combined_path, doc.Objects)
     combined = inspect(combined_path)
@@ -295,6 +331,25 @@ def main(argv):
         failures.append("expected one wall and no proxies in the combined file")
     if len([s for s in model.by_type("IfcBuildingStorey") if s.Name == level.Label]) != 1:
         failures.append("expected one shared Level 2 storey")
+    voids = model.by_type("IfcRelVoidsElement")
+    if len(voids) != 1 or len(model.by_type("IfcOpeningElement")) != 1:
+        failures.append("expected a single IFC opening and void relationship")
+    elif not voids[0].RelatingBuildingElement.is_a("IfcWall") or not voids[0].RelatedOpeningElement.Representation:
+        failures.append("missing host wall or opening geometry")
+    else:
+        # Check the opening's placement in metres, independent of IFC file units.
+        import ifcopenshell.geom
+
+        settings = ifcopenshell.geom.settings()
+        settings.set(settings.USE_WORLD_COORDS, True)
+        geometry = ifcopenshell.geom.create_shape(settings, voids[0].RelatedOpeningElement)
+        vertices = geometry.geometry.verts
+        if any(abs((max(vertices[i::3]) + min(vertices[i::3])) / 2 - 3.0) > 0.002 for i in (0, 2)):
+            failures.append("exported opening is off the duct axis")
+    remove_opening(hole)
+    if abs(wall.Shape.Volume - uncut) > 1e-3:
+        failures.append("removing the opening did not restore the wall")
+
     if any(obj.Name.startswith("HVACIfcExport") for obj in doc.Objects):
         failures.append("temporary IFC bodies left in document")
 

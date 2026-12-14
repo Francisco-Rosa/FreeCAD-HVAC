@@ -76,6 +76,8 @@ class HVAC(Gui.Workbench):
             "HVAC_CalculateAirflow",
             "HVAC_SizeDucts",
             "HVAC_ExportIFC",
+            "HVAC_CreateOpening",
+            "HVAC_RemoveOpening",
             "Separator",
             "HVAC_CreateSketch",
             "HVAC_CreateLine",
