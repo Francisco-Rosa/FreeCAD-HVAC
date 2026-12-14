@@ -1768,13 +1768,43 @@ class CommandExportIFC:
     def Activated(self):
         import os
 
-        from ..ifc.export import IfcExportError, export_networks
+        from ..ifc.export import IfcExportError, building_objects, export_networks
 
         # Step 1: which networks, and where to.
         networks = hvaclib.selectedHVACNetworks() or hvaclib.allHVACNetworks() or []
         if not networks:
             return
         doc = networks[0].Document
+        # Keep the original single-step workflow in documents without BIM objects.
+        bim_objects = []
+        if building_objects(doc.Objects)[0]:
+            choices = [
+                translate("HVAC_ExportIFC", "Networks only"),
+                translate("HVAC_ExportIFC", "Networks and selected BIM objects"),
+                translate("HVAC_ExportIFC", "All networks and building"),
+            ]
+            choice, ok = QtWidgets.QInputDialog.getItem(
+                Gui.getMainWindow(),
+                translate("HVAC_ExportIFC", "Export IFC"),
+                translate("HVAC_ExportIFC", "Export scope"),
+                choices,
+                0,
+                False,
+            )
+            if not ok:
+                return
+            if choice == choices[1]:
+                bim_objects = Gui.Selection.getSelection()
+                if not building_objects(bim_objects)[0]:
+                    QtWidgets.QMessageBox.warning(
+                        Gui.getMainWindow(),
+                        "Export IFC",
+                        translate("HVAC_ExportIFC", "Select a BIM object or building group first."),
+                    )
+                    return
+            elif choice == choices[2]:
+                networks = hvaclib.allHVACNetworks(doc)
+                bim_objects = doc.Objects
         folder = os.path.dirname(doc.FileName) if doc.FileName else os.path.expanduser("~")
         default = os.path.join(folder, "{}.ifc".format(doc.Label))
         path, _filter = QtWidgets.QFileDialog.getSaveFileName(
@@ -1788,7 +1818,7 @@ class CommandExportIFC:
         # Step 2: export, then report what went into the file.
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            report = export_networks(networks, path)
+            report = export_networks(networks, path, bim_objects)
         except IfcExportError as err:
             QtWidgets.QApplication.restoreOverrideCursor()
             QtWidgets.QMessageBox.warning(Gui.getMainWindow(), translate("HVAC_ExportIFC", "Export IFC"), str(err))

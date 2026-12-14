@@ -30,7 +30,7 @@ IFC export of duct networks, start to finish (ROADMAP design 6.8, A5).
    `Shape`, and a duct's `Shape` is the compound of its *visible* layers,
    insulation included; the stand-in has exactly the body instead. The real
    objects are never touched, apart from the GUID copied back to them.
-3. Run the BIM workbench exporter on the stand-ins (IFC4).
+3. Export the stand-ins and optional building objects together through BIM (IFC4).
 4. Copy the GUIDs the exporter gave the stand-ins back onto the real
    objects' IfcData, then delete the stand-ins.
 5. Add ports, connections, systems, types, coverings and storeys to the file
@@ -38,7 +38,10 @@ IFC export of duct networks, start to finish (ROADMAP design 6.8, A5).
 """
 
 import importlib
+import os
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import FreeCAD
 
@@ -121,23 +124,79 @@ def _make_stand_in(doc, obj, body):
     return stand_in
 
 
-def export_networks(networks, path):
+def building_objects(objects):
+    """Collect IFC products outside the network, including children of selected groups.
+
+    BIM walks groups a second time. Pass a mixed group's building children individually
+    so BIM never writes the visible HVAC shapes alongside their export bodies.
     """
-    Export `networks` (DuctNetwork objects of one document), with the
-    equipment they connect to, to the IFC4 file `path`. Returns an
-    ExportReport; raises IfcExportError when the export cannot run.
-    """
+    from ..core.Equipment import is_equipment
+    from ..utils import hvaclib
+
+    products = {}
+    mixed = []
+    visited = {}
+
+    def visit(obj):
+        if obj.Name in visited:
+            return visited[obj.Name]
+        visited[obj.Name] = False
+        if (
+            hvaclib.isDuctNetwork(obj)
+            or hvaclib.isDuctManagedFolder(obj)
+            or hvaclib.isDuctSegment(obj)
+            or hvaclib.isDuctJunction(obj)
+            or hvaclib.isDuctComponent(obj)
+            or is_equipment(obj)
+        ):
+            return False
+
+        # Visit every child even when the first one belongs to HVAC.
+        children = [visit(child) for child in getattr(obj, "Group", [])]
+        safe = all(children)
+        if getattr(obj, "IfcType", ""):
+            if safe:
+                products[obj.Name] = obj
+            else:
+                mixed.append(obj.Label)
+        visited[obj.Name] = safe
+        return safe
+
+    for obj in objects:
+        visit(obj)
+    return list(products.values()), mixed
+
+
+def export_networks(networks, path, bim_objects=()):
+    """Export networks and optional BIM products together, replacing the target only on success."""
+    path = Path(path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        temporary = Path(folder) / path.name
+        report = _export_networks(networks, temporary, list(bim_objects))
+        os.replace(temporary, path)
+    report.path = str(path)
+    return report
+
+
+def _export_networks(networks, path, bim_objects):
     exporter = _exporter()
     networks = list(networks)
     if not networks:
         raise IfcExportError("No duct network to export")
     doc = networks[0].Document
+    if any(obj.Document != doc for obj in networks + bim_objects):
+        raise IfcExportError("Select networks and building objects in one document")
+    products, mixed = building_objects(bim_objects)
+    if bim_objects and not products:
+        raise IfcExportError("Select at least one BIM object with an IFC type")
     FreeCAD.setActiveDocument(doc.Name)
 
     # Step 1: read the networks and plan the MEP part.
     collected = ifc_collect.collect(networks)
     plan = ifc_plan.build_plan(collected.networks, collected.equipment, collected.levels)
     report = ExportReport(path=str(path), warnings=list(collected.warnings) + list(plan.warnings))
+    for label in mixed:
+        report.warnings.append(f"Mixed group '{label}' was flattened to avoid duplicate HVAC geometry")
     exported = [e for e in plan.element_ids if e in collected.bodies]
     if not exported:
         raise IfcExportError("The networks have no ducts or fittings with a solid to export")
@@ -152,7 +211,7 @@ def export_networks(networks, path):
     try:
         for element_id in exported:
             stand_ins[element_id] = _make_stand_in(doc, collected.objects[element_id], collected.bodies[element_id])
-        exporter.export(list(stand_ins.values()), str(path), preferences=preferences)
+        exporter.export([*products, *stand_ins.values()], str(path), preferences=preferences)
         for element_id, stand_in in stand_ins.items():
             guid = dict(stand_in.IfcData).get("IfcUID", "")
             if not guid:
@@ -185,8 +244,16 @@ def export_networks(networks, path):
             "brep": scaled.exportBrepToString(),
             "mesh": ([(p.x * scale, p.y * scale, p.z * scale) for p in points], [tuple(t) for t in triangles]),
         }
+    # BIM assigns IDs during the first export. Read them after that call so
+    # the first combined file also reuses the actual storey.
     levels = {
-        level_id: {"label": info["label"], "elevation_mm": info["elevation_mm"], "guid": info["guid"]}
+        level_id: {
+            "label": info["label"],
+            "elevation_mm": info["elevation_mm"],
+            "guid": dict(getattr(info["object"], "IfcData", {}) or {}).get("IfcUID")
+            or getattr(info["object"], "GlobalId", "")
+            or info["guid"],
+        }
         for level_id, info in collected.levels.items()
     }
     labels = {element_id: str(collected.objects[element_id].Label) for element_id in exported}
