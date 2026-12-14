@@ -277,6 +277,27 @@ def main(argv):
     if "SOURCE" not in first["flow_directions"] or "SINK" not in first["flow_directions"]:
         failures.append("flow directions not set: {}".format(first["flow_directions"]))
 
+    # Exercise the same network with an architectural host. Compare the two
+    # files by GUID so duplicate visible layers or lost products are detected.
+    import ifcopenshell
+
+    wall = Arch.makeWall(length=5000, width=200, height=4500)
+    wall.Placement.Base.y = 1500
+    doc.recompute()
+    combined_path = os.path.join(out_dir, "combined.ifc")
+    export_networks([net], combined_path, doc.Objects)
+    combined = inspect(combined_path)
+    model = ifcopenshell.open(combined_path)
+    for key in ("elements", "connections", "ports", "systems", "covers", "nests"):
+        if combined[key] != first[key]:
+            failures.append(f"combined export changed {key}")
+    if len(model.by_type("IfcWall")) != 1 or combined["proxies"]:
+        failures.append("expected one wall and no proxies in the combined file")
+    if len([s for s in model.by_type("IfcBuildingStorey") if s.Name == level.Label]) != 1:
+        failures.append("expected one shared Level 2 storey")
+    if any(obj.Name.startswith("HVACIfcExport") for obj in doc.Objects):
+        failures.append("temporary IFC bodies left in document")
+
     summary = {
         "airflow_warnings": result.warnings,
         "report": {k: v for k, v in vars(reports[0]).items()},
