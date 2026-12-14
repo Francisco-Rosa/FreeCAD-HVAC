@@ -37,3 +37,11 @@ def test_failed_enrichment_preserves_previous_export(tmp_path, monkeypatch):
         export.export_networks([], target)
     assert target.read_text() == "previous"
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("type_id", ["Part::FeaturePython", "Part::Part2DObjectPython"])
+def test_draft_routes_supported_by_round_trip(type_id):
+    route = SimpleNamespace(TypeId=type_id, Proxy=SimpleNamespace(Type="Wire"))
+    assert hvaclib.isWire(route)
+    route.Proxy.Type = "Other"
+    assert not hvaclib.isWire(route)

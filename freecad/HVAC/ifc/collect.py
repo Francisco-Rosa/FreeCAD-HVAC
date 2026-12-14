@@ -123,7 +123,7 @@ def body_and_coverings(obj):
             body_parts.append(feature.shape)
     if not body_parts and not coverings and _has_geometry(getattr(obj, "Shape", None)):
         body_parts.append(obj.Shape)  # an object with no layer shapes at all
-    return (Part.makeCompound(body_parts) if body_parts else None), coverings
+    return (Part.Compound(body_parts) if body_parts else None), coverings
 
 
 # ----------------------------------------------------------------------------

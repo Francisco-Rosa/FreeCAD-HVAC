@@ -79,7 +79,7 @@ def test_apply_geometry_result_builds_shape_as_compound_of_non_null_shapes_in_de
         captured["shapes"] = list(shapes)
         return "COMPOUND"
 
-    monkeypatch.setattr(_geometry_apply.Part, "makeCompound", fake_make_compound)
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", fake_make_compound)
 
     obj = _FakeObj(["casing", "insulation"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -99,7 +99,7 @@ def test_apply_geometry_result_treats_null_shape_as_absent(monkeypatch):
 
     captured = {}
     monkeypatch.setattr(
-        _geometry_apply.Part, "makeCompound", lambda shapes: captured.setdefault("shapes", list(shapes))
+        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
     )
 
     obj = _FakeObj(["casing", "insulation"])
@@ -115,7 +115,7 @@ def test_apply_geometry_result_defaults_missing_shapes_to_empty_part_shape(monke
     })
 
     monkeypatch.setattr(_geometry_apply.Part, "Shape", lambda: "EMPTY_SHAPE")
-    monkeypatch.setattr(_geometry_apply.Part, "makeCompound", lambda shapes: list(shapes))
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: list(shapes))
 
     obj = _FakeObj(["casing", "insulation"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -132,7 +132,7 @@ def test_apply_geometry_result_skips_layer_ids_missing_from_the_result(monkeypat
     result = gr.GeometryResult(layers={"casing": LayerGeometry(shape=_Shape())})
 
     monkeypatch.setattr(_geometry_apply.Part, "Shape", lambda: "EMPTY_SHAPE")
-    monkeypatch.setattr(_geometry_apply.Part, "makeCompound", lambda shapes: list(shapes))
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: list(shapes))
 
     obj = _FakeObj(["casing", "insulation"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -172,7 +172,7 @@ def test_apply_geometry_result_compounds_features_after_layers_in_declared_order
 
     captured = {}
     monkeypatch.setattr(
-        _geometry_apply.Part, "makeCompound", lambda shapes: captured.setdefault("shapes", list(shapes))
+        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
     )
 
     obj = _FakeObj(["casing"], feature_ids=["transverse_flange", "stiffener"])
@@ -194,7 +194,7 @@ def test_apply_geometry_result_gives_a_disabled_feature_an_empty_shape_and_exclu
     monkeypatch.setattr(_geometry_apply.Part, "Shape", lambda: "EMPTY_SHAPE")
     captured = {}
     monkeypatch.setattr(
-        _geometry_apply.Part, "makeCompound", lambda shapes: captured.setdefault("shapes", list(shapes))
+        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
     )
 
     obj = _FakeObj(["casing"], feature_ids=["transverse_flange"])

@@ -462,7 +462,7 @@ def isWire(obj):
     # Draft Wire is usually Part::Feature (or FeaturePython) with Draft properties
     try:
         return (
-            obj.TypeId == "Part::FeaturePython"
+            obj.TypeId in ("Part::FeaturePython", "Part::Part2DObjectPython")
             and hasattr(obj, "Proxy")
             and hasattr(obj.Proxy, "Type")
             and getattr(obj.Proxy, "Type") in ["Wire", "BSpline", "Circle", "BezCurve"]
