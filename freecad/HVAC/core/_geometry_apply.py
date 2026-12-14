@@ -61,7 +61,11 @@ def apply_geometry_result(obj, result):
     for feature_id in feature_ids:
         feature_geometry = result.features.get(feature_id)
         shape = _entry_shape(feature_geometry)
-        setattr(obj, _construction_schema.feature_shape_property_name(feature_id), shape if shape is not None else Part.Shape())
+        setattr(
+            obj,
+            _construction_schema.feature_shape_property_name(feature_id),
+            shape if shape is not None else Part.Shape(),
+        )
         if shape is not None:
             ordered_shapes.append(shape)
 

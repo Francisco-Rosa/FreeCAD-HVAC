@@ -8,10 +8,9 @@ don't duplicate it.
 """
 
 import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
-
 from freecad.HVAC.core import _geometry_apply
 from freecad.HVAC.library import geometry_result as gr
-from freecad.HVAC.library.construction import LayerGeometry, FeatureGeometry
+from freecad.HVAC.library.construction import FeatureGeometry, LayerGeometry
 
 
 class _Shape:
@@ -36,10 +35,9 @@ class _FakeObj:
 def test_apply_geometry_result_sets_each_declared_layers_shape():
     casing_shape = _Shape()
     insulation_shape = _Shape()
-    result = gr.GeometryResult(layers={
-        "casing": LayerGeometry(shape=casing_shape),
-        "insulation": LayerGeometry(shape=insulation_shape),
-    })
+    result = gr.GeometryResult(
+        layers={"casing": LayerGeometry(shape=casing_shape), "insulation": LayerGeometry(shape=insulation_shape)}
+    )
 
     obj = _FakeObj(["casing", "insulation"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -52,11 +50,13 @@ def test_apply_geometry_result_supports_arbitrary_layer_counts():
     liner_shape = _Shape()
     absorber_shape = _Shape()
     jacket_shape = _Shape()
-    result = gr.GeometryResult(layers={
-        "liner": LayerGeometry(shape=liner_shape),
-        "absorber": LayerGeometry(shape=absorber_shape),
-        "jacket": LayerGeometry(shape=jacket_shape),
-    })
+    result = gr.GeometryResult(
+        layers={
+            "liner": LayerGeometry(shape=liner_shape),
+            "absorber": LayerGeometry(shape=absorber_shape),
+            "jacket": LayerGeometry(shape=jacket_shape),
+        }
+    )
 
     obj = _FakeObj(["liner", "absorber", "jacket"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -68,10 +68,9 @@ def test_apply_geometry_result_supports_arbitrary_layer_counts():
 
 def test_apply_geometry_result_builds_shape_as_compound_of_non_null_shapes_in_declared_order(monkeypatch):
     casing_shape = _Shape()
-    result = gr.GeometryResult(layers={
-        "casing": LayerGeometry(shape=casing_shape),
-        "insulation": LayerGeometry(shape=None),
-    })
+    result = gr.GeometryResult(
+        layers={"casing": LayerGeometry(shape=casing_shape), "insulation": LayerGeometry(shape=None)}
+    )
 
     captured = {}
 
@@ -92,15 +91,12 @@ def test_apply_geometry_result_builds_shape_as_compound_of_non_null_shapes_in_de
 
 def test_apply_geometry_result_treats_null_shape_as_absent(monkeypatch):
     null_shape = _Shape(null=True)
-    result = gr.GeometryResult(layers={
-        "casing": LayerGeometry(shape=null_shape),
-        "insulation": LayerGeometry(shape=None),
-    })
+    result = gr.GeometryResult(
+        layers={"casing": LayerGeometry(shape=null_shape), "insulation": LayerGeometry(shape=None)}
+    )
 
     captured = {}
-    monkeypatch.setattr(
-        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
-    )
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes)))
 
     obj = _FakeObj(["casing", "insulation"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -109,10 +105,7 @@ def test_apply_geometry_result_treats_null_shape_as_absent(monkeypatch):
 
 
 def test_apply_geometry_result_defaults_missing_shapes_to_empty_part_shape(monkeypatch):
-    result = gr.GeometryResult(layers={
-        "casing": LayerGeometry(shape=None),
-        "insulation": LayerGeometry(shape=None),
-    })
+    result = gr.GeometryResult(layers={"casing": LayerGeometry(shape=None), "insulation": LayerGeometry(shape=None)})
 
     monkeypatch.setattr(_geometry_apply.Part, "Shape", lambda: "EMPTY_SHAPE")
     monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: list(shapes))
@@ -144,6 +137,7 @@ def test_apply_geometry_result_skips_layer_ids_missing_from_the_result(monkeypat
 # Construction features -- folded into the same compound, after layers
 # ----------------------------------------------------------------------
 
+
 def test_apply_geometry_result_sets_each_declared_features_shape():
     casing_shape = _Shape()
     flange_shape = _Shape()
@@ -171,9 +165,7 @@ def test_apply_geometry_result_compounds_features_after_layers_in_declared_order
     )
 
     captured = {}
-    monkeypatch.setattr(
-        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
-    )
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes)))
 
     obj = _FakeObj(["casing"], feature_ids=["transverse_flange", "stiffener"])
     _geometry_apply.apply_geometry_result(obj, result)
@@ -186,16 +178,11 @@ def test_apply_geometry_result_gives_a_disabled_feature_an_empty_shape_and_exclu
     # library/Library.py's build_geometry()) -- must be treated exactly
     # like a missing/absent layer, not an error.
     casing_shape = _Shape()
-    result = gr.GeometryResult(
-        layers={"casing": LayerGeometry(shape=casing_shape)},
-        features={},
-    )
+    result = gr.GeometryResult(layers={"casing": LayerGeometry(shape=casing_shape)}, features={})
 
     monkeypatch.setattr(_geometry_apply.Part, "Shape", lambda: "EMPTY_SHAPE")
     captured = {}
-    monkeypatch.setattr(
-        _geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes))
-    )
+    monkeypatch.setattr(_geometry_apply.Part, "Compound", lambda shapes: captured.setdefault("shapes", list(shapes)))
 
     obj = _FakeObj(["casing"], feature_ids=["transverse_flange"])
     _geometry_apply.apply_geometry_result(obj, result)

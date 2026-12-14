@@ -49,8 +49,7 @@ class HVAC(Gui.Workbench):
     """The HVAC Workbench."""
 
     MenuText = translate("InitGui", "HVAC")
-    ToolTip = translate("InitGui",
-                        "Workbench for HVAC analysis and configuration.")
+    ToolTip = translate("InitGui", "Workbench for HVAC analysis and configuration.")
     Icon = hvaclib.get_icon_path("Logo.svg")
 
     def Initialize(self):
@@ -128,12 +127,13 @@ class HVAC(Gui.Workbench):
         hvaclib.HVACLibraryService.preload_libraries()
         # Give the window time to update before doing native material I/O on the GUI thread.
         QTimer.singleShot(250, self._preload_materials)
-        FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench loaded") + "\n")
+        FreeCAD.Console.PrintMessage(translate("InitGui", "HVAC - Workbench loaded") + "\n")
         self.refreshWatchers()
-        FreeCAD.Console.PrintMessage(translate("InitGui","HVAC - Workbench - Watchers set") + "\n")
+        FreeCAD.Console.PrintMessage(translate("InitGui", "HVAC - Workbench - Watchers set") + "\n")
         # The Layer Visibility toolbar button drops down its switches; FreeCAD
         # builds the toolbar buttons during activation, so attach afterwards.
         from PySide import QtCore
+
         QtCore.QTimer.singleShot(0, self.attachToolbarDropdowns)
         return
 
@@ -182,8 +182,9 @@ class HVAC(Gui.Workbench):
     def attachToolbarDropdowns(self):
         from .ui import Toolbar
         from .ui.Command import populate_layer_visibility_menu
+
         try:
-            Toolbar.attach_dropdown('HVAC_LayerVisibility', populate_layer_visibility_menu)
+            Toolbar.attach_dropdown("HVAC_LayerVisibility", populate_layer_visibility_menu)
         except Exception as e:
             FreeCAD.Console.PrintWarning("HVAC - toolbar drop-down not attached: {}\n".format(e))
 
@@ -211,14 +212,14 @@ class HVAC(Gui.Workbench):
         self.setWatchers()
         # Creating or activating a network updates the watchers and makes routing available.
         self._schedule_draft_preload()
-        
+
     def setWatchers(self):
-        
+
         def is_network_active():
             doc = FreeCAD.ActiveDocument
             active_network = hvaclib.activeHVACNetwork()
             return active_network and active_network.Document == doc
-        
+
         def is_object_selected():
             sel_base = Gui.Selection.getSelectionEx()[0] if Gui.Selection.getSelectionEx() else None
             sel_geo = sel_base.Object if sel_base else None
@@ -256,33 +257,37 @@ class HVAC(Gui.Workbench):
 
             def __init__(self):
                 super().__init__()
-                self.commands = ["HVAC_ModifyDuctNetwork",
-                                "HVAC_EditNetworkTypeDefaults",
-                                "HVAC_RenumberNetwork",
-                                "HVAC_CalculateAirflow",
-                                "HVAC_SizeDucts",
-                                "HVAC_LayerVisibility",
-                                "HVAC_SelectAllSegments",
-                                "HVAC_SelectAllComponents"]
+                self.commands = [
+                    "HVAC_ModifyDuctNetwork",
+                    "HVAC_EditNetworkTypeDefaults",
+                    "HVAC_RenumberNetwork",
+                    "HVAC_CalculateAirflow",
+                    "HVAC_SizeDucts",
+                    "HVAC_LayerVisibility",
+                    "HVAC_SelectAllSegments",
+                    "HVAC_SelectAllComponents",
+                ]
                 self.title = translate("HVAC", "Network")
-                
+
             def shouldShow(self):
                 # Show if there is an active document and no object is selected
                 return is_network_active() and not is_object_selected()
-                
+
         class HVACRoutingWatcher:
             """Shows 'Routing Tools' when an HVAC Network is active."""
 
             def __init__(self):
                 super().__init__()
-                self.commands = ['HVAC_CreateSketch',
-                                 'HVAC_CreateLine',
-                                 'HVAC_CreateSpline',
-                                 'HVAC_CreateVirtualJunction',
-                                 'HVAC_EditBaseObject',
-                                 'HVAC_EditDuctDirections']
+                self.commands = [
+                    "HVAC_CreateSketch",
+                    "HVAC_CreateLine",
+                    "HVAC_CreateSpline",
+                    "HVAC_CreateVirtualJunction",
+                    "HVAC_EditBaseObject",
+                    "HVAC_EditDuctDirections",
+                ]
                 self.title = translate("HVAC", "Routing Tools")
-                
+
             def shouldShow(self):
                 # Show if there is an active document
                 return is_network_active()
@@ -319,12 +324,12 @@ class HVAC(Gui.Workbench):
             """
 
             def __init__(self):
-                self.commands = ['HVAC_CreateEquipment',
-                                 'HVAC_CreateCustomFitting']
+                self.commands = ["HVAC_CreateEquipment", "HVAC_CreateCustomFitting"]
                 self.title = translate("HVAC", "Fittings and Equipment")
 
             def shouldShow(self):
                 from .ui.Command import _is_port_container, _selected_part
+
                 if FreeCAD.ActiveDocument is None:
                     return False
                 part = _selected_part()
@@ -335,9 +340,9 @@ class HVAC(Gui.Workbench):
 
             def __init__(self):
                 super().__init__()
-                self.commands = ['HVAC_AddEquipment']
+                self.commands = ["HVAC_AddEquipment"]
                 self.title = translate("HVAC", "Fittings and Equipment")
-                
+
             def shouldShow(self):
                 # Show if there is an active document
                 return is_network_active() and not is_object_selected()
@@ -352,7 +357,7 @@ class HVAC(Gui.Workbench):
             HVACModelWatcherNew(),
         ]
         Gui.Control.addTaskWatcher(self.watchers)
-        
+
     def setObservers(self):
         from .ui.Observer import DuctNetworkChangeObserver, DuctNetworkGuiEditObserver, DuctNetworkSelectionObserver
 
@@ -386,7 +391,8 @@ class HVAC(Gui.Workbench):
         # the returned string should be exactly "Gui::PythonWorkbench"
         return "Gui::PythonWorkbench"
 
+
 Gui.addWorkbench(HVAC())
 
-#https://wiki.freecadweb.org/Workbench_creation
-#https://wiki.freecad.org/Translating_an_external_workbench
+# https://wiki.freecadweb.org/Workbench_creation
+# https://wiki.freecad.org/Translating_an_external_workbench

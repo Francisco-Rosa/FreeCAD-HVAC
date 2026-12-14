@@ -22,15 +22,17 @@
 ################################################################################
 
 import json
+import math
 import os
 import platform
 import sys
 import traceback
-import math
 
-import FreeCAD, Part
+import FreeCAD
 import FreeCADGui as Gui
-from PySide import QtGui, QtCore
+import Part
+from PySide import QtCore, QtGui
+
 translate = FreeCAD.Qt.translate
 preferences = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/HVAC")
 
@@ -46,25 +48,24 @@ if vendor_path not in sys.path:
 # Load external libraries
 import networkx as nx
 
-
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Variables...
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
-WORKBENCH_NAME = 'HVAC'
-WORKBENCH_STATE = 'DEFAULT'
+WORKBENCH_NAME = "HVAC"
+WORKBENCH_STATE = "DEFAULT"
 DUCT_NETWORK_CONTEXT_KEY = "hvac_ductnetwork"
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Detect the operating system...
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 tmp = platform.system()
 tmp = tmp.upper()
-tmp = tmp.split(' ')
+tmp = tmp.split(" ")
 
-OPERATING_SYSTEM = 'UNKNOWN'
+OPERATING_SYSTEM = "UNKNOWN"
 if "WINDOWS" in tmp:
     OPERATING_SYSTEM = "WINDOWS"
 elif "LINUX" in tmp:
@@ -73,12 +74,12 @@ else:
     OPERATING_SYSTEM = "OTHER"
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Library management
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 class HVACLibraryService:
-
     _registry: HVACLibraryRegistry = HVACLibraryRegistry()
 
     @classmethod
@@ -178,7 +179,9 @@ class HVACLibraryService:
         the plain curved type when the library has none for this profile.
         """
         if flex and curved:
-            selection = cls._get_registry().select_type(library_id, cls._segment_request(profile, curved, context, True))
+            selection = cls._get_registry().select_type(
+                library_id, cls._segment_request(profile, curved, context, True)
+            )
             if cls._is_real_model(selection):
                 return selection
         request = cls._segment_request(profile, curved, context)
@@ -210,7 +213,13 @@ class HVACLibraryService:
 
     @classmethod
     def select_junction_type(
-        cls, library_id: str, topology: str, family_key: str, profile: str, connected_ports=None, context: dict | None = None
+        cls,
+        library_id: str,
+        topology: str,
+        family_key: str,
+        profile: str,
+        connected_ports=None,
+        context: dict | None = None,
     ):
         """Fresh automatic junction-type selection (non-sticky)."""
         request = cls._junction_request(topology, family_key, profile, connected_ports, context)
@@ -270,7 +279,9 @@ class HVACLibraryService:
         return lib.list_types(category="junction", family=family)
 
     @classmethod
-    def list_inline_types(cls, library_id: str | None = None, topology: str | None = None, profile: str | None = None) -> list:
+    def list_inline_types(
+        cls, library_id: str | None = None, topology: str | None = None, profile: str | None = None
+    ) -> list:
         """selection.kind=="inline" junction types, for the Add Inline Component UI."""
         reg = cls._get_registry()
         lib = reg.get_library(library_id) if library_id else reg.get_active_library()
@@ -309,11 +320,7 @@ class HVACLibraryService:
                 except Exception:
                     analysis = {}
                 connected_ports = list(analysis.get("connected_ports", []) or [])
-            return lib.list_types(
-                category="junction",
-                topology=topology or None,
-                connected_ports=connected_ports,
-            )
+            return lib.list_types(category="junction", topology=topology or None, connected_ports=connected_ports)
 
         return []
 
@@ -333,25 +340,24 @@ class HVACLibraryService:
 
         for lib in libs:
             FreeCAD.Console.PrintMessage(
-                "HVAC - Library loaded: {} ({}) with {} types\n".format(
-                    lib.label, lib.id, len(lib.types_by_id)
-                )
+                "HVAC - Library loaded: {} ({}) with {} types\n".format(lib.label, lib.id, len(lib.types_by_id))
             )
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # State management
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def refreshState():
     if not FreeCAD.GuiUp:
         return
-    
+
     # Recompute document
     doc = FreeCAD.ActiveDocument
     if doc:
         FreeCAD.ActiveDocument.recompute()
-    
+
     # Refresh TaskWatchers
     def _do_refresh():
         """Refresh HVAC task watchers after commands that change watcher conditions"""
@@ -362,13 +368,14 @@ def refreshState():
         except Exception as e:
             FreeCAD.Console.PrintError(traceback.format_exc())
             FreeCAD.Console.PrintWarning("HVAC - refreshState: {}".format(e))
-    
+
     QtCore.QTimer.singleShot(0, _do_refresh)
-    
-    
-#------------------------------------------------------------------------------
+
+
+# ------------------------------------------------------------------------------
 # Object query
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def activeHVACNetwork():
     doc = Gui.ActiveDocument
@@ -380,83 +387,100 @@ def activeHVACNetwork():
     if active_network:
         return active_network
 
+
 def allHVACNetworks(doc: FreeCAD.Document | None = None) -> list | None:
     from ..core.Network import DuctNetwork
+
     doc = FreeCAD.ActiveDocument if doc is None else doc
     if doc is None:
         return None
     hvac_networks = []
     if hasattr(doc, "Objects"):
-        hvac_networks = [
-            n for n in doc.Objects 
-            if isDuctNetwork(n)
-        ]
+        hvac_networks = [n for n in doc.Objects if isDuctNetwork(n)]
     return hvac_networks
+
 
 def selectedHVACNetworks():
     from ..core.Network import DuctNetwork
+
     objs = Gui.Selection.getSelection()
     if objs:
         filtered = [o for o in objs if isDuctNetwork(o)]
         return filtered
     return None
 
+
 def selectedGeometryObjects():
-    from ..core.Network import DuctSegment, DuctJunction
+    from ..core.Network import DuctJunction, DuctSegment
+
     objs = Gui.Selection.getSelection()
     if objs:
-        filtered = [
-            o for o in objs
-            if isDuctSegment(o) or isDuctJunction(o) or isDuctComponent(o)
-        ]
+        filtered = [o for o in objs if isDuctSegment(o) or isDuctJunction(o) or isDuctComponent(o)]
         return filtered
     return None
-    
+
+
 def selectedBaseObjects():
     from ..core.Network import DuctNetwork
+
     objs = Gui.Selection.getSelection()
     if objs:
         filtered = [o for o in objs if DuctNetwork.isBaseObject(o)]
         return filtered
     return None
-    
+
+
 def getOwnerNetwork(obj):
     from ..core.Network import DuctNetwork
+
     return DuctNetwork.getOwnerNetwork(obj)
-    
+
+
 def isDuctNetwork(obj):
     from ..core.Network import DuctNetwork
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctNetwork)
-    
+
+
 def isDuctSegment(obj):
     from ..core.Segment import DuctSegment
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctSegment)
-    
+
+
 def isDuctJunction(obj):
     from ..core.Junction import DuctJunction
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctJunction)
+
 
 def isDuctComponent(obj):
     from ..core.Component import DuctComponent
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctComponent)
+
 
 def isDuctJunctionVirtual(obj):
     from ..core.Junction import DuctJunctionVirtual
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctJunctionVirtual)
-    
+
+
 def isDuctManagedFolder(obj):
     from ..core.Network import DuctManagedFolder
+
     return bool(obj) and hasattr(obj, "Proxy") and isinstance(obj.Proxy, DuctManagedFolder)
+
 
 def isSketch(obj):
     # Robust check for Sketcher objects
     try:
         return hasattr(obj, "TypeId") and (
-            obj.TypeId.startswith("Sketcher::SketchObject")
-            or obj.TypeId.startswith("Sketcher::SketchObjectPython")
+            obj.TypeId.startswith("Sketcher::SketchObject") or obj.TypeId.startswith("Sketcher::SketchObjectPython")
         )
     except:
         return None
+
 
 def isWire(obj):
     # Draft Wire is usually Part::Feature (or FeaturePython) with Draft properties
@@ -469,20 +493,27 @@ def isWire(obj):
         )
     except:
         return None
-        
+
+
 def GeomType(obj):
     try:
         if hasattr(obj, "TypeId"):
             geomtype = getattr(obj, "TypeId")
-            if geomtype in ['Part::GeomLineSegment', 'Part::GeomLine', 
-                'Part::GeomBSplineCurve', 'Part::GeomBezierCurve',
-                'Part::GeomCircle', 'Part::GeomArcOfCircle']:
+            if geomtype in [
+                "Part::GeomLineSegment",
+                "Part::GeomLine",
+                "Part::GeomBSplineCurve",
+                "Part::GeomBezierCurve",
+                "Part::GeomCircle",
+                "Part::GeomArcOfCircle",
+            ]:
                 return geomtype
             else:
                 return "Unknown"
     except:
         return None
-        
+
+
 def CurveKind(curve):
     """
     Returns type of curve
@@ -491,24 +522,25 @@ def CurveKind(curve):
         kind = GeomType(curve)
     else:
         kind = "Unknown"
-        
-    if kind in ['Part::GeomLineSegment', 'Part::GeomLine']:
+
+    if kind in ["Part::GeomLineSegment", "Part::GeomLine"]:
         return "straight"
-    elif kind in ['Part::GeomBSplineCurve', 'Part::GeomBezierCurve', 
-                  'Part::GeomCircle', 'Part::GeomArcOfCircle']:
+    elif kind in ["Part::GeomBSplineCurve", "Part::GeomBezierCurve", "Part::GeomCircle", "Part::GeomArcOfCircle"]:
         return "curved"
-        
+
     return "Unknown"
-        
+
+
 def EdgeKind(edge):
     """
     Returns type of curve
     """
-    if edge and hasattr(edge, 'Curve'):
+    if edge and hasattr(edge, "Curve"):
         kind = CurveKind(edge.Curve)
     else:
         kind = "Unknown"
     return kind
+
 
 def BaseCurveKind(base_obj_name, local_index):
     """
@@ -523,6 +555,7 @@ def BaseCurveKind(base_obj_name, local_index):
         if len(base_obj.Shape.Edges) > local_index:
             return EdgeKind(base_obj.Shape.Edges[local_index])
     return "Unknown"
+
 
 def BaseCurveIsSpline(base_obj_name, local_index):
     """
@@ -545,13 +578,15 @@ def get_obj_name(obj):
     # Get object name from FreeCAD object
     return getattr(obj, "Name", "")
 
+
 def get_obj_by_name(name, doc=None):
     # Get object by name from FreeCAD document
     if doc is None:
         doc = FreeCAD.ActiveDocument
     obj = doc.getObject(name)
     return obj
-    
+
+
 def makeLineKey(obj_name, source_index):
     """
     The stable key of one base-geometry edge, the same before and after a
@@ -575,9 +610,10 @@ def makeLineKey(obj_name, source_index):
     return "{}:e{}".format(obj_name, source_index)
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Object data manipulation
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def label_matches(current, wanted):
     """
@@ -607,12 +643,9 @@ def vec_quant(p):
     Points within ~tol map to the same key.
     """
     t = 1e-6
-    return (
-        int(round(p[0] / t)),
-        int(round(p[1] / t)),
-        int(round(p[2] / t)),
-    )
-    
+    return (int(round(p[0] / t)), int(round(p[1] / t)), int(round(p[2] / t)))
+
+
 def vec(v):
     if v is None:
         return None
@@ -622,10 +655,12 @@ def vec(v):
         return FreeCAD.Vector(float(v[0]), float(v[1]), float(v[2]))
     return None
 
+
 def vec_to_xyz(v):
     """Return (x,y,z) tuple from a FreeCAD.Vector-like object."""
     return (float(v.x), float(v.y), float(v.z))
-    
+
+
 def vec_in_list(p, p_list):
     """Return True if points are within tolerance."""
     t = 1e-6
@@ -634,13 +669,21 @@ def vec_in_list(p, p_list):
             return True
     return False
 
+
 # Attachment offset with duct direction along Z axis +ve direction
 # Viewed from start of duct, X axis -> To Left, Y axis -> To Top
 ATTACH_MAP = {
-    "TopLeft": (1, 1), "TopCenter": (0, 1), "TopRight": (-1, 1),
-    "CenterLeft": (1, 0), "Center": (0, 0), "CenterRight": (-1, 0),
-    "BottomLeft": (1, -1), "BottomCenter": (0, -1), "BottomRight": (-1, -1),
+    "TopLeft": (1, 1),
+    "TopCenter": (0, 1),
+    "TopRight": (-1, 1),
+    "CenterLeft": (1, 0),
+    "Center": (0, 0),
+    "CenterRight": (-1, 0),
+    "BottomLeft": (1, -1),
+    "BottomCenter": (0, -1),
+    "BottomRight": (-1, -1),
 }
+
 
 def get_segment_section_params(seg):
     """
@@ -650,19 +693,11 @@ def get_segment_section_params(seg):
     profile = str(getattr(seg, "Profile", "") or "")
 
     if profile == "Circular":
-        return {
-            "Diameter": float(getattr(seg, "Diameter", 0.0) or 0.0),
-        }
+        return {"Diameter": float(getattr(seg, "Diameter", 0.0) or 0.0)}
     if profile == "Rectangular":
-        return {
-            "Width": float(getattr(seg, "Width", 0.0) or 0.0),
-            "Height": float(getattr(seg, "Height", 0.0) or 0.0),
-        }
+        return {"Width": float(getattr(seg, "Width", 0.0) or 0.0), "Height": float(getattr(seg, "Height", 0.0) or 0.0)}
     if profile == "Oval":
-        return {
-            "Width": float(getattr(seg, "Width", 0.0) or 0.0),
-            "Height": float(getattr(seg, "Height", 0.0) or 0.0),
-        }
+        return {"Width": float(getattr(seg, "Width", 0.0) or 0.0), "Height": float(getattr(seg, "Height", 0.0) or 0.0)}
     # Generic fallback for future profiles
     out = {}
     for name in ("Diameter", "Width", "Height"):
@@ -672,7 +707,8 @@ def get_segment_section_params(seg):
             except Exception:
                 pass
     return out
-    
+
+
 def get_section_extents(section_params):
     # rectangular
     if "Width" in section_params and "Height" in section_params:
@@ -683,6 +719,7 @@ def get_section_extents(section_params):
         return d, d
     # fallback
     return 0.0, 0.0
+
 
 def profile_area(profile, section_params):
     """
@@ -721,10 +758,7 @@ def _circular_profile_signature(params):
 
 
 def _rect_oval_profile_signature(params):
-    return (
-        round(float(params.get("Width", 0.0) or 0.0), 6),
-        round(float(params.get("Height", 0.0) or 0.0), 6),
-    )
+    return (round(float(params.get("Width", 0.0) or 0.0), 6), round(float(params.get("Height", 0.0) or 0.0), 6))
 
 
 def _generic_profile_signature(params):
@@ -809,7 +843,7 @@ def parse_edge_info(edge):
     """
     if edge is None:
         return None
-        
+
     v1 = FreeCAD.Vector(edge.Vertexes[0].Point)
     v2 = FreeCAD.Vector(edge.Vertexes[-1].Point)
     fp = float(edge.FirstParameter)
@@ -836,7 +870,8 @@ def parse_edge_info(edge):
         "end_direction": d2,
         "length": float(edge.Length),
     }
-    
+
+
 def make_profile_frame(direction, preferred_x=None, origin=None):
     """
     Build a right-handed frame with:
@@ -862,7 +897,7 @@ def make_profile_frame(direction, preferred_x=None, origin=None):
             if px.Length > 1e-12:
                 px.normalize()
                 x_dir = px
-    
+
     if x_dir is None:
         ref = FreeCAD.Vector(0, 0, 1)
         if abs(z_dir.dot(ref)) > 0.99:
@@ -892,16 +927,19 @@ def make_profile_frame(direction, preferred_x=None, origin=None):
 
     return placement, x_dir, y_dir, z_dir
 
+
 def compute_port_position(base_point, direction, section_params, attachment, user_offset_vec, profile_x_axis):
     ax, ay = ATTACH_MAP.get(str(attachment or "Center"), (0, 0))
     W, H = get_section_extents(section_params)
     _, local_x, local_y, local_z = make_profile_frame(direction, preferred_x=profile_x_axis)
     attach_offset = (-ax * W * 0.5) * local_x + (-ay * H * 0.5) * local_y
     return base_point + attach_offset + user_offset_vec
-      
-#------------------------------------------------------------------------------
+
+
+# ------------------------------------------------------------------------------
 # Return paths...
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def get_module_path():
     """Function returns HVAC module path."""
@@ -909,30 +947,34 @@ def get_module_path():
     s_path = os.path.join(s_path, "..")
     return s_path
 
+
 def get_file_path(file_name):
     """Function returns HVAC module path."""
     s_path = os.path.join(get_module_path(), file_name)
     return s_path
+
 
 def get_language_base_path():
     """Function return path for localization files."""
     s_path = os.path.join(get_module_path(), "translations")
     return s_path
 
+
 def get_icon_base_path():
     """Function return path for icon files."""
     s_path = os.path.join(get_module_path(), "icons")
     return s_path
 
+
 def get_icon_path(icon_name: str):
     """Function returns path for icon file."""
     s_path = os.path.join(get_icon_base_path(), icon_name)
     return s_path
-    
+
+
 def get_default_library_search_paths():
-    return [
-        get_file_path("libraries"),
-    ]
+    return [get_file_path("libraries")]
+
 
 def get_materials_base_path():
     """
@@ -950,9 +992,9 @@ def get_material_models_base_path():
     return os.path.realpath(get_file_path(os.path.join("Resources", "Models")))
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Miscellaneous
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 def get_version():
@@ -962,8 +1004,8 @@ def get_version():
 
     hvac_path = get_module_path()
     try:
-        metadata = FreeCAD.Metadata(os.path.join(hvac_path, 'package.xml'))
+        metadata = FreeCAD.Metadata(os.path.join(hvac_path, "package.xml"))
         return metadata.Version
     except:
-        tx = ' ?? '
+        tx = " ?? "
         return tx
