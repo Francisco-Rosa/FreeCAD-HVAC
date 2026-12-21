@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from freecad.HVAC.core.Construction import ConstructionLayer
-from freecad.HVAC.core.Opening import HVACOpening, find_opening, section
+from freecad.HVAC.core.Opening import HVACOpening, find_opening, host_solid, section
 
 
 def duct(profile):
@@ -90,3 +90,31 @@ def test_enable_keeps_other_subtractions_and_prevents_duplicates():
     opening.Proxy.onChanged(opening, "Enabled")
     assert host.Subtractions == [other]
     assert find_opening(source, host) is opening
+
+
+def test_uncut_host_uses_bim_geometry_without_changing_live_subtractions():
+    class Shape:
+        Solids = [object()]
+
+        def isNull(self):
+            return False
+
+        def isValid(self):
+            return True
+
+    class Wall:
+        def execute(self, obj):
+            assert obj.Subtractions == []
+            assert obj.InListRecursive == []
+            obj.Shape = Shape()
+            obj.Placement = "computed placement"
+            self.built = True
+
+    cut = object()
+    shape = object()
+    host = SimpleNamespace(Proxy=Wall(), Shape=shape, Subtractions=[cut], InListRecursive=[])
+    uncut = host_solid(host)
+    assert uncut.Placement == "computed placement"
+    assert host.Shape is shape
+    assert host.Subtractions == [cut]
+    assert not hasattr(host.Proxy, "built")

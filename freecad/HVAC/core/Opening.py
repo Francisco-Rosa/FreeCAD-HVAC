@@ -24,7 +24,9 @@
 """A solid driven by a straight segment, used as one BIM host's subtraction."""
 
 import math
+from copy import copy
 
+import FreeCAD
 import Part
 
 from ..library.construction import ROLE_THERMAL_INSULATION
@@ -69,6 +71,45 @@ def is_host(obj):
     return hasattr(obj, "Subtractions") and getattr(obj, "IfcType", "") in ("Wall", "Slab", "Wall Standard Case")
 
 
+class _UncutHost:
+    """Let BIM build the uncut shape without writing to the document."""
+
+    def __init__(self, host):
+        self._host = host
+        self.Shape = None
+        self.Subtractions = []
+        # BIM also finds hosted windows and other subtractors through incoming links.
+        self.InListRecursive = []
+
+    def __getattr__(self, name):
+        return getattr(self._host, name)
+
+
+def host_solid(host):
+    """Build the host before voids using BIM's own base and placement rules."""
+    if not host.Subtractions and not any(
+        getattr(link, "Host", None) == host or host in (getattr(link, "Hosts", None) or [])
+        for link in host.InListRecursive
+    ):
+        return host.Shape
+
+    snapshot = _UncutHost(host)
+    copy(host.Proxy).execute(snapshot)
+    shape = snapshot.Shape
+    if shape is None or shape.isNull() or not shape.Solids or not shape.isValid():
+        raise ValueError("Could not build the wall or slab before its subtractions")
+    if "Placement" in vars(snapshot):
+        shape.Placement = snapshot.Placement
+    return shape
+
+
+def penetration(cutter, host_shape):
+    """Return the volume shared by a cutter and host, or an empty shape."""
+    if cutter.isNull() or host_shape.isNull() or not cutter.BoundBox.intersect(host_shape.BoundBox):
+        return Part.Shape()
+    return cutter.common(host_shape)
+
+
 def find_opening(source, host):
     """Find an existing opening even when temporarily disabled."""
     return next(
@@ -97,6 +138,13 @@ class HVACOpening:
         obj.OpeningShape = shape
         obj.Enabled = True
         obj.Proxy = self
+
+    def onDocumentRestored(self, obj):
+        # Older files have only the native Part view provider.
+        if FreeCAD.GuiUp and obj.ViewObject:
+            from ..ui.OpeningViewProvider import ensure_view_provider
+
+            ensure_view_provider(obj)
 
     def onChanged(self, obj, prop):
         if prop != "Enabled" or obj.Document.Restoring:
@@ -133,7 +181,7 @@ class HVACOpening:
 
 
 def create_opening(source, host, clearance=25.0, shape="Automatic", include_insulation=True):
-    """Create a hidden cutter. The calling command owns the undo transaction."""
+    """Create a cutter. The calling command owns the undo transaction."""
     if not hvaclib.isDuctSegment(source) or not is_host(host) or source.Document != host.Document:
         raise ValueError("Select one duct and one BIM wall or slab in the same document")
     if find_opening(source, host):
@@ -147,13 +195,15 @@ def create_opening(source, host, clearance=25.0, shape="Automatic", include_insu
         doc.recompute()
         if obj.Shape.isNull() or host.Shape.isNull() or host.Shape.common(obj.Shape).Volume <= 0:
             raise ValueError("The duct opening must intersect the selected host")
-        if obj.ViewObject:
-            obj.ViewObject.Visibility = False
         before = host.Shape.Volume
         host.Subtractions = list(host.Subtractions) + [obj]
         doc.recompute()
         if not host.isValid() or host.Shape.isNull() or host.Shape.Volume >= before:
             raise ValueError("BIM could not cut the selected host")
+        if obj.ViewObject:
+            from ..ui.OpeningViewProvider import ensure_view_provider
+
+            ensure_view_provider(obj)
         return obj
     except Exception:
         doc.removeObject(obj.Name)

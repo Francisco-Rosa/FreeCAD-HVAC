@@ -1641,16 +1641,30 @@ class CommandLayerVisibility:
         }
 
     def IsActive(self):
-        net = hvaclib.activeHVACNetwork()
-        return net is not None and net.Document == FreeCAD.ActiveDocument
+        return FreeCAD.ActiveDocument is not None
 
     def Activated(self):
         from ..ui.TaskPanel import TaskPanelLayerVisibility
 
         net = hvaclib.activeHVACNetwork()
-        if net is None:
+        doc = FreeCAD.ActiveDocument
+        if doc is None:
             return
+        if net is None or net.Document != doc:
+            menu = QtWidgets.QMenu(Gui.getMainWindow())
+            populate_layer_visibility_menu(menu)
+            menu.exec_(QtGui.QCursor.pos())
+            return
+        from .OpeningViewProvider import overlays_visible, set_overlays_visible
+
         self.task_panel = TaskPanelLayerVisibility(net)
+        openings = QtWidgets.QGroupBox(translate("HVAC_LayerVisibility", "Openings"))
+        layout = QtWidgets.QVBoxLayout(openings)
+        show = QtWidgets.QCheckBox(translate("HVAC_LayerVisibility", "Show openings"))
+        show.setChecked(overlays_visible(doc))
+        show.toggled.connect(lambda visible: set_overlays_visible(doc, visible))
+        layout.addWidget(show)
+        self.task_panel.form.layout().insertWidget(self.task_panel.form.layout().count() - 1, openings)
         Gui.Control.showDialog(self.task_panel)
 
 
@@ -1661,12 +1675,13 @@ def populate_layer_visibility_menu(menu):
     (QWidgetAction) keep it open, so several layers can be switched in one go.
     """
     from ..ui.TaskPanel import layer_visibility_entries, set_layer_visibility
+    from .OpeningViewProvider import overlays_visible, set_overlays_visible
 
-    net = hvaclib.activeHVACNetwork()
-    entries = layer_visibility_entries(net) if net is not None else []
-    if not entries:
-        menu.addAction(translate("HVAC_LayerVisibility", "No active network")).setEnabled(False)
+    doc = FreeCAD.ActiveDocument
+    if doc is None:
         return
+    net = hvaclib.activeHVACNetwork()
+    entries = layer_visibility_entries(net) if net is not None and net.Document == doc else []
     checks = []
     for prop_name, label in entries:
         check = QtWidgets.QCheckBox(label)
@@ -1680,9 +1695,15 @@ def populate_layer_visibility_menu(menu):
         action.setDefaultWidget(holder)
         menu.addAction(action)
         checks.append(check)
-    menu.addSeparator()
-    show_all = menu.addAction(translate("HVAC_LayerVisibility", "Show All"))
-    show_all.triggered.connect(lambda: [check.setChecked(True) for check in checks])
+    if checks:
+        show_all = menu.addAction(translate("HVAC_LayerVisibility", "Show All"))
+        show_all.triggered.connect(lambda: [check.setChecked(True) for check in checks])
+        menu.addSeparator()
+    openings = menu.addMenu(translate("HVAC_LayerVisibility", "Openings"))
+    show = openings.addAction(translate("HVAC_LayerVisibility", "Show openings"))
+    show.setCheckable(True)
+    show.setChecked(overlays_visible(doc))
+    show.toggled.connect(lambda visible: set_overlays_visible(doc, visible))
 
 
 class CommandExportIFC:
