@@ -318,7 +318,8 @@ class DuctNetworkParser:
             )
         """
         geos = getattr(sketch_obj, "Geometry", []) or []
-    
+        placement = sketch_obj.getGlobalPlacement()
+
         for slno, geo in enumerate(geos):
             try:
                 if sketch_obj.getConstruction(slno):
@@ -343,13 +344,9 @@ class DuctNetworkParser:
 
             # Raises for geometry Part cannot turn into an edge, before it is used.
             Part.Edge(geo)
-    
-            yield (
-                vec_to_xyz(sp),
-                vec_to_xyz(ep),
-                tag,
-                slno
-            )
+
+            # Convert sketch-local points before building the network graph.
+            yield (vec_to_xyz(placement.multVec(sp)), vec_to_xyz(placement.multVec(ep)), tag, slno)
 
     def _iter_line_segments_from_shape(self, obj, tol=1e-9):
         """

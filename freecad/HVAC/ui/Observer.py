@@ -112,19 +112,21 @@ class SketchObserver:
         if self._arrow_root is None:
             return
         self._arrow_root.removeAllChildren()
+        # The arrows sit under the network view, so they need document coordinates.
+        placement = self.tracked_sketch.getGlobalPlacement()
         lines = [
-            (geo.StartPoint, geo.EndPoint)
+            (placement.multVec(geo.StartPoint), placement.multVec(geo.EndPoint))
             for geo in self.tracked_sketch.Geometry
-            if hasattr(geo, 'StartPoint') and hasattr(geo, 'EndPoint')
+            if hasattr(geo, "StartPoint") and hasattr(geo, "EndPoint")
         ]
         if lines:
             self._arrow_root.addChild(buildArrowCoinNodes(lines))
-        
+
     def slotChangedObject(self, obj, prop):
-        """Rebuild arrows whenever sketch geometry changes while editing."""
+        """Rebuild arrows when the sketch moves or its geometry changes."""
         if self.finished or self.tracked_sketch is None:
             return
-        if obj != self.tracked_sketch or prop != "Geometry":
+        if obj != self.tracked_sketch or prop not in ("Geometry", "Placement"):
             return
         self._sync_arrows()
 

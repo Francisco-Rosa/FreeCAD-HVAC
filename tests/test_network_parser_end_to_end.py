@@ -14,11 +14,65 @@ bypass by constructing JunctionPort/NodeAnalysis directly.
 from types import SimpleNamespace
 
 import FreeCAD
+import Part
 import pytest
 
 import conftest  # noqa: F401 -- installs FreeCAD/FreeCADGui/Part/PySide stubs
 from freecad.HVAC.core.Network import DuctNetwork
 from freecad.HVAC.core.NetworkParser import DuctNetworkParser, EdgeRef
+from freecad.HVAC.core.Segment import DuctSegment
+from freecad.HVAC.utils import hvaclib
+
+
+@pytest.fixture(params=[pytest.param((1, 0, 0), id="XZ"), pytest.param((0, 1, 0), id="YZ")])
+def vertical_sketch(request, monkeypatch):
+    plane_x = FreeCAD.Vector(*request.param)
+    plane_y = FreeCAD.Vector(0, 0, 1)
+    plane_normal = plane_x.cross(plane_y)
+    origin = FreeCAD.Vector(0, 0, 7)
+
+    def mult_vec(point):
+        return origin + plane_x * point.x + plane_y * point.y + plane_normal * point.z
+
+    expected_points = ((2, 0, 7), (2, 0, 17)) if request.param[0] else ((0, 2, 7), (0, 2, 17))
+    monkeypatch.setattr(FreeCAD.Vector, "sub", FreeCAD.Vector.__sub__, raising=False)
+    line = SimpleNamespace(
+        TypeId="Part::GeomLineSegment", StartPoint=FreeCAD.Vector(2, 0, 0), EndPoint=FreeCAD.Vector(2, 10, 0)
+    )
+    placement = SimpleNamespace(multVec=mult_vec)
+    sketch = SimpleNamespace(
+        Name="Sketch",
+        TypeId="Sketcher::SketchObject",
+        Geometry=[line],
+        getConstruction=lambda index: False,
+        getGlobalPlacement=lambda: placement,
+    )
+    return sketch, expected_points
+
+
+def test_parser_builds_vertical_sketch_edge_in_document_coordinates(vertical_sketch):
+    sketch, expected_points = vertical_sketch
+    parser = DuctNetworkParser([sketch])
+
+    (edge_ref,) = parser.edges_of_obj(sketch.Name)
+    assert parser.edge_line(edge_ref) == expected_points
+
+    start_node, _ = parser.edge_analysis_nodes(edge_ref)
+    (port,) = parser.build_junction_ports(start_node, [edge_ref])
+    assert port.flow_direction == (0, 0, 1)
+
+
+def test_segment_resolves_placed_sketch_edge(vertical_sketch, monkeypatch):
+    sketch, _ = vertical_sketch
+    edge = SimpleNamespace(Placement=None)
+    monkeypatch.setattr(Part, "Edge", lambda geometry: edge)
+    document = SimpleNamespace(getObject=lambda name: sketch)
+    monkeypatch.setattr(hvaclib, "getOwnerNetwork", lambda obj: SimpleNamespace(Document=document))
+    segment = DuctSegment.__new__(DuctSegment)
+    segment.Object = SimpleNamespace(SourceObjectName=sketch.Name, SourceIndex=0)
+
+    assert segment.resolveSourceEdge() is edge
+    assert edge.Placement is sketch.getGlobalPlacement()
 
 
 def _bare_parser():

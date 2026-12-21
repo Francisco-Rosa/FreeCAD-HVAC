@@ -461,9 +461,11 @@ class DuctSegment:
             except Exception:
                 pass
 
-            # Create an edge based on the sketch geometry
+            # Use the same document coordinates as the network graph.
             try:
-                return Part.Edge(geo)
+                edge = Part.Edge(geo)
+                edge.Placement = src.getGlobalPlacement()
+                return edge
             except Exception:
                 return None
 
