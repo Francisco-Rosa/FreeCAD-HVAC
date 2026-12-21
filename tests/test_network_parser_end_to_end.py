@@ -44,6 +44,7 @@ def vertical_sketch(request, monkeypatch):
         Name="Sketch",
         TypeId="Sketcher::SketchObject",
         Geometry=[line],
+        Placement=placement,
         getConstruction=lambda index: False,
         getGlobalPlacement=lambda: placement,
     )
@@ -62,8 +63,9 @@ def test_parser_builds_vertical_sketch_edge_in_document_coordinates(vertical_ske
     assert port.flow_direction == (0, 0, 1)
 
 
-def test_segment_resolves_placed_sketch_edge(vertical_sketch, monkeypatch):
+def test_segment_resolves_sketch_edge_in_container_coordinates(vertical_sketch, monkeypatch):
     sketch, _ = vertical_sketch
+    sketch.getGlobalPlacement = object
     edge = SimpleNamespace(Placement=None)
     monkeypatch.setattr(Part, "Edge", lambda geometry: edge)
     document = SimpleNamespace(getObject=lambda name: sketch)
@@ -72,7 +74,35 @@ def test_segment_resolves_placed_sketch_edge(vertical_sketch, monkeypatch):
     segment.Object = SimpleNamespace(SourceObjectName=sketch.Name, SourceIndex=0)
 
     assert segment.resolveSourceEdge() is edge
-    assert edge.Placement is sketch.getGlobalPlacement()
+    assert edge.Placement is sketch.Placement
+
+
+def test_placed_network_joins_sketch_and_wire_in_container_coordinates(vertical_sketch):
+    sketch, (start_xyz, joint_xyz) = vertical_sketch
+    parent_offset = FreeCAD.Vector(100, 200, 300)
+    sketch.getGlobalPlacement = lambda: SimpleNamespace(
+        multVec=lambda point: sketch.Placement.multVec(point) + parent_offset
+    )
+
+    wire_end_xyz = (joint_xyz[0], joint_xyz[1], joint_xyz[2] + 10)
+    wire_edge = SimpleNamespace(
+        Curve=SimpleNamespace(TypeId="Part::GeomLine"),
+        Vertexes=[SimpleNamespace(Point=FreeCAD.Vector(*xyz)) for xyz in (joint_xyz, wire_end_xyz)],
+    )
+    wire = SimpleNamespace(
+        Name="Wire",
+        TypeId="Part::FeaturePython",
+        Proxy=SimpleNamespace(Type="Wire"),
+        Shape=SimpleNamespace(Edges=[wire_edge]),
+    )
+    parser = DuctNetworkParser([sketch, wire])
+
+    (sketch_edge,) = parser.edges_of_obj(sketch.Name)
+    (draft_edge,) = parser.edges_of_obj(wire.Name)
+    assert parser.edge_line(sketch_edge) == (start_xyz, joint_xyz)
+    assert parser.edge_line(draft_edge) == (joint_xyz, wire_end_xyz)
+    assert parser.edge_nodes(sketch_edge)[1] == parser.edge_nodes(draft_edge)[0]
+    assert parser.node_count() == 3
 
 
 def _bare_parser():

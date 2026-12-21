@@ -518,6 +518,8 @@ class CommandReverseGeometryDirection:
 
                     try:
                         geo_shape = geo.toShape()
+                        # The selected Shape edge already includes the sketch placement.
+                        geo_shape.Placement = sketch.Placement.multiply(geo_shape.Placement)
                     except Exception:
                         continue
 

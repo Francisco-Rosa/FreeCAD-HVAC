@@ -318,7 +318,7 @@ class DuctNetworkParser:
             )
         """
         geos = getattr(sketch_obj, "Geometry", []) or []
-        placement = sketch_obj.getGlobalPlacement()
+        placement = sketch_obj.Placement
 
         for slno, geo in enumerate(geos):
             try:
@@ -345,7 +345,7 @@ class DuctNetworkParser:
             # Raises for geometry Part cannot turn into an edge, before it is used.
             Part.Edge(geo)
 
-            # Convert sketch-local points before building the network graph.
+            # Match the container coordinates already used by Draft Shape vertices.
             yield (vec_to_xyz(placement.multVec(sp)), vec_to_xyz(placement.multVec(ep)), tag, slno)
 
     def _iter_line_segments_from_shape(self, obj, tol=1e-9):

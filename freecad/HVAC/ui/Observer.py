@@ -112,8 +112,8 @@ class SketchObserver:
         if self._arrow_root is None:
             return
         self._arrow_root.removeAllChildren()
-        # The arrows sit under the network view, so they need document coordinates.
-        placement = self.tracked_sketch.getGlobalPlacement()
+        # The network view already inherits the container placement.
+        placement = self.tracked_sketch.Placement
         lines = [
             (placement.multVec(geo.StartPoint), placement.multVec(geo.EndPoint))
             for geo in self.tracked_sketch.Geometry

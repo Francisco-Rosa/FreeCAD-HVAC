@@ -461,10 +461,10 @@ class DuctSegment:
             except Exception:
                 pass
 
-            # Use the same document coordinates as the network graph.
+            # Keep the edge in its container so FreeCAD places the resulting duct once.
             try:
                 edge = Part.Edge(geo)
-                edge.Placement = src.getGlobalPlacement()
+                edge.Placement = src.Placement
                 return edge
             except Exception:
                 return None
