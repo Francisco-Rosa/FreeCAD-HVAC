@@ -61,7 +61,11 @@ def apply_geometry_result(obj, result):
     for feature_id in feature_ids:
         feature_geometry = result.features.get(feature_id)
         shape = _entry_shape(feature_geometry)
-        setattr(obj, _construction_schema.feature_shape_property_name(feature_id), shape if shape is not None else Part.Shape())
+        setattr(
+            obj,
+            _construction_schema.feature_shape_property_name(feature_id),
+            shape if shape is not None else Part.Shape(),
+        )
         if shape is not None:
             ordered_shapes.append(shape)
 
@@ -80,7 +84,7 @@ def apply_geometry_result(obj, result):
             if not (kind == "layer" and part_id in hidden_layers)
             and not (kind == "feature" and part_id in hidden_features)
         ]
-    obj.Shape = Part.makeCompound(ordered_shapes)
+    obj.Shape = Part.Compound(ordered_shapes)
 
 
 def _ordered_parts(obj, result):

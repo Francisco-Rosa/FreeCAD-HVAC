@@ -24,7 +24,8 @@ made with an earlier version may need to be rebuilt (see [`CHANGELOG.md`](CHANGE
    in the list. When attaching, set **Rotation about duct axis** to turn the unit around the connected port.
 6. Set the design flow at each terminal, then run **Calculate Airflow** and **Size Ducts**. Results show in the 3D
    view and in tables you can export to a spreadsheet.
-7. **Export IFC** writes the networks to an IFC4 file for other BIM tools. Set a network's `Level` to a BIM
+7. Select ducts, fittings, walls or slabs, then choose **Create Openings** in the HVAC sidebar.
+8. **Export IFC** writes the networks and optional BIM objects to an IFC4 file. Set a network's `Level` to a BIM
    building storey to place its ducts on that storey.
 
 A sample network is in [`examples/HVAC_network_sample_1.FCStd`](examples/HVAC_network_sample_1.FCStd).
@@ -58,7 +59,46 @@ both ends of a segment, choose different points so the duct remains connected to
 - Friction by Darcy-Weisbach (Altshul-Tsal or Colebrook), a CSV chart or a formula; duct roughness comes from the
   wall material.
 
+**Wall and slab openings**
+
+Select ducts, fittings, BIM walls or slabs and use **Create Openings** or **Remove Openings** in the HVAC
+sidebar, menu or toolbar. The sidebar shows the **Openings** group whenever the selection includes an eligible
+object. You can work from a wall or slab with no active HVAC network.
+
+- A source-only selection checks the selected ducts and fittings against the document's hosts. A host-only
+  selection checks the selected walls and slabs against the document's ducts and fittings. A mixed selection
+  limits the operation to the selected sources and hosts.
+- Each command runs in one undo step and reports created, removed and skipped counts in the Report view.
+  Repeating creation preserves existing openings and their settings. Remove Openings also accepts openings
+  directly and uses their saved links, including when the duct has moved or the opening is disabled.
+- Straight duct openings follow the trimmed, offset duct, including inclined runs. The default is the duct's
+  profile with 25 mm clearance per side. Edit **Opening Shape**, **Clearance** and **Include Insulation** in
+  the property editor. A forced circular opening encloses all four corners of a rectangular duct.
+- Fitting openings follow the solid exterior of the outermost applicable construction layer. Separate features
+  such as flanges, actuators and retaining frames are excluded. A fitting with **Installation Clearance** supplies
+  the initial clearance for new openings. Otherwise the fitting clearance starts at 0 mm.
+- When a wall straddles a duct-to-fitting joint, create both openings to cut the portions occupied by each.
+  A fitting opening suppresses a duct opening it already covers. Fire-damper openings also block adjacent duct
+  cuts that would extend the same penetration, preserving a partial-depth recess. The Report view identifies
+  fittings whose layers cannot form a solid envelope.
+- The translucent cyan overlay shows the penetration at the host and can be picked in 3D. Use
+  **Layer Visibility → Show openings** to show or hide all overlays in the document. The setting
+  survives save and reopen. Use **Enabled** on an individual opening to control its wall or slab cut and IFC void.
+
 **IFC export**
+
+When BIM objects are available, **Export IFC** offers three scopes.
+
+- **Networks only** exports selected networks, or all networks if none are selected.
+- **Networks and selected BIM objects** includes the selected walls, slabs or building groups alongside those
+  networks. Select the host to include its enabled openings.
+- **All networks and building** includes every network and the document's BIM objects with IFC types.
+
+The command uses FreeCAD's BIM exporter for building geometry and adds the network relationships to the same
+IFC4 file. BIM writes `IfcOpeningElement` and `IfcRelVoidsElement` for supported host representations, including
+extruded walls and slabs. Other representations can contain the cut in their geometry alone. Groups containing
+both HVAC and building objects are flattened with a warning to avoid exporting ducts twice.
+
 - IFC4 export of ducts, fittings, terminals, in-line devices and equipment, each with its IFC class and predefined
   type (`IfcDuctSegment`, `IfcDuctFitting`, `IfcAirTerminal`, `IfcDamper`, `IfcAirTerminalBox`, ...).
 - Ports with flow direction and the connections between them, one distribution system per network, a type object

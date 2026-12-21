@@ -36,10 +36,11 @@ translate = FreeCAD.Qt.translate
 from ..core import Network
 from ..utils import hvaclib
 from . import Observer
+from .Opening import CommandCreateOpening, CommandRemoveOpening
 
-#=================================================
+# =================================================
 # Helper functions
-#=================================================
+# =================================================
 
 
 def createSketchInteractive(net):
@@ -52,22 +53,22 @@ def createSketchInteractive(net):
 
     # Make this network active in the 3D view context
     net.Proxy.setActive()
-    
+
     # Install observer before running the command
     def callback(obj, sketch):
         if sketch:
             obj.Proxy.addBaseObject(sketch)
             obj.Proxy.showAllJunctionGeometry()
-            
+
     obs = Observer.SketchObserver(net, callback)
     FreeCAD.addDocumentObserver(obs)
-    
+
     # Launch the built-in sketch creation command
     net.Proxy.hideAllJunctionGeometry()
     Gui.runCommand("Sketcher_NewSketch")
-    
 
-def createDraftLineInteractive(net, linetype='Line'):
+
+def createDraftLineInteractive(net, linetype="Line"):
     """
     Open the standard Draft Line command and, after the user exits the tool,
     move all newly created Draft line objects under obj.Base.
@@ -77,29 +78,29 @@ def createDraftLineInteractive(net, linetype='Line'):
 
     # Make this network active in the 3D view context
     net.Proxy.setActive()
-    
+
     # Install observer before running the command
     def callback(net, objs):
         for obj in objs:
             if hvaclib.isWire(obj):
                 net.Proxy.addBaseObject(obj)
         net.Proxy.showAllJunctionGeometry()
-            
+
     obs = Observer.DraftLineObserver(net, callback)
     FreeCAD.addDocumentObserver(obs)
-    
+
     # Launch the built-in Draft Line/ BSpline creation command
     net.Proxy.hideAllJunctionGeometry()
     Gui.activateWorkbench("DraftWorkbench")
-    if linetype=='Line':
+    if linetype == "Line":
         Gui.runCommand("Draft_Line")
-    elif linetype=='BSpline':
+    elif linetype == "BSpline":
         Gui.runCommand("Draft_BSpline")
-        
-        
-#=================================================
+
+
+# =================================================
 # Command classes
-#=================================================
+# =================================================
 
 
 class CommandCreateDuctNetwork:
@@ -109,9 +110,11 @@ class CommandCreateDuctNetwork:
         return text
 
     def GetResources(self):
-        return {'Pixmap': hvaclib.get_icon_path("CreateDuctsIcon.svg"),
-                'MenuText': QT_TRANSLATE_NOOP('HVAC_CreateDuctNetwork', 'Create Network'),
-                'ToolTip': QT_TRANSLATE_NOOP('HVAC_CreateDuctNetwork', 'Create a new HVAC Duct Network')}
+        return {
+            "Pixmap": hvaclib.get_icon_path("CreateDuctsIcon.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateDuctNetwork", "Create Network"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_CreateDuctNetwork", "Create a new HVAC Duct Network"),
+        }
 
     def IsActive(self):
         if Gui.ActiveDocument:
@@ -131,9 +134,11 @@ class CommandActivateDuctNetwork:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("ActivateDuctsIcon.svg"),
+            "Pixmap": hvaclib.get_icon_path("ActivateDuctsIcon.svg"),
             "MenuText": QT_TRANSLATE_NOOP("HVAC_ActivateDuctNetwork", "Activate Network"),
-            "ToolTip": QT_TRANSLATE_NOOP("HVAC_ActivateDuctNetwork", "Sets an HVAC duct network as the active for editing."),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_ActivateDuctNetwork", "Sets an HVAC duct network as the active for editing."
+            ),
             "CmdType": "ForEdit",
         }
 
@@ -149,7 +154,7 @@ class CommandActivateDuctNetwork:
 
     def Activated(self):
         from .TaskPanel import TaskPanelActivate
-        
+
         hvac_networks = hvaclib.allHVACNetworks()
         selected_hvac_networks = hvaclib.selectedHVACNetworks()
 
@@ -161,7 +166,7 @@ class CommandActivateDuctNetwork:
             Network.activate_duct_network(selected_hvac_networks[0], set_edit=False)
         elif len(hvac_networks) > 1:
             # If there are multiple, show a task panel to let the user choose
-            self.task_panel = TaskPanelActivate(hvac_networks, activate_callback = Network.activate_duct_network)
+            self.task_panel = TaskPanelActivate(hvac_networks, activate_callback=Network.activate_duct_network)
             Gui.Control.showDialog(self.task_panel)
 
 
@@ -172,9 +177,13 @@ class CommandModifyDuctNetwork:
         return text
 
     def GetResources(self):
-        return {'Pixmap': hvaclib.get_icon_path("ModifyDuctsIcon.svg"),
-                'MenuText': QT_TRANSLATE_NOOP('HVAC_ModifyDuctNetwork', 'Modify Network'),
-                'ToolTip': QT_TRANSLATE_NOOP('HVAC_ModifyDuctNetwork',  'Modify base geometry for the selected HVAC Duct Network')}
+        return {
+            "Pixmap": hvaclib.get_icon_path("ModifyDuctsIcon.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_ModifyDuctNetwork", "Modify Network"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_ModifyDuctNetwork", "Modify base geometry for the selected HVAC Duct Network"
+            ),
+        }
 
     def IsActive(self):
         if Gui.ActiveDocument:
@@ -193,7 +202,7 @@ class CommandModifyDuctNetwork:
             active_hvac_network = hvaclib.activeHVACNetwork()
             Network.modify_duct_network(active_hvac_network)
 
-            
+
 class CommandCreateVirtualJunction:
     def GetResources(self):
         return {
@@ -291,17 +300,16 @@ class CommandEditBaseObject:
         return text
 
     def GetResources(self):
-        return {'Pixmap': hvaclib.get_icon_path("ModifyRouting.svg"),
-                'MenuText': QT_TRANSLATE_NOOP('HVAC_EditBaseObject', 'Modify Routing'),
-                'ToolTip': QT_TRANSLATE_NOOP('HVAC_EditBaseObject',  'Modify routing of selected duct segment')}
+        return {
+            "Pixmap": hvaclib.get_icon_path("ModifyRouting.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditBaseObject", "Modify Routing"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_EditBaseObject", "Modify routing of selected duct segment"),
+        }
 
     def IsActive(self):
         if Gui.ActiveDocument:
             active_hvac_network = hvaclib.activeHVACNetwork()
-            selected_geom = [
-                o for o in (hvaclib.selectedGeometryObjects() or [])
-                if hvaclib.isDuctSegment(o)
-            ]
+            selected_geom = [o for o in (hvaclib.selectedGeometryObjects() or []) if hvaclib.isDuctSegment(o)]
             selected_base_obj = hvaclib.selectedBaseObjects()
             if active_hvac_network and (selected_geom or selected_base_obj):
                 return True
@@ -309,32 +317,30 @@ class CommandEditBaseObject:
             return False
 
     def Activated(self):
-        selected_geo_objs = [
-            o for o in (hvaclib.selectedGeometryObjects() or [])
-            if hvaclib.isDuctSegment(o)
-        ]
+        selected_geo_objs = [o for o in (hvaclib.selectedGeometryObjects() or []) if hvaclib.isDuctSegment(o)]
         selected_base_objs = hvaclib.selectedBaseObjects()
         if selected_geo_objs:
             base = Network.DuctNetwork.getOwnerBaseObject(selected_geo_objs[0])
         elif selected_base_objs:
             base = selected_base_objs[0]
-            
+
         if base:
             if hvaclib.isSketch(base):
                 Gui.ActiveDocument.setEdit(base.Name)
             elif hvaclib.isWire(base):
                 Gui.Selection.clearSelection()
                 Gui.Selection.addSelection(base)
-                
+
                 # Install observer before running the command
                 def callback(net, objs):
                     pass
+
                 net = hvaclib.activeHVACNetwork()
                 obs = Observer.DraftLineObserver(net, callback)
                 FreeCAD.addDocumentObserver(obs)
-                
+
                 # Set change workbench and set edit mode
-                Gui.activateWorkbench("DraftWorkbench")                
+                Gui.activateWorkbench("DraftWorkbench")
                 Gui.ActiveDocument.setEdit(base)
 
 
@@ -356,14 +362,10 @@ class CommandReverseGeometryDirection:
     def GetResources(self):
         return {
             "Pixmap": hvaclib.get_icon_path("ReverseDirection.svg"),
-            "MenuText": QT_TRANSLATE_NOOP(
-                "HVAC_ReverseGeometryDirection",
-                "Reverse Curve"
-            ),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_ReverseGeometryDirection", "Reverse Curve"),
             "ToolTip": QT_TRANSLATE_NOOP(
-                "HVAC_ReverseGeometryDirection",
-                "Reverse the direction of selected Sketch or Draft geometry"
-            )
+                "HVAC_ReverseGeometryDirection", "Reverse the direction of selected Sketch or Draft geometry"
+            ),
         }
 
     def IsActive(self):
@@ -380,11 +382,9 @@ class CommandReverseGeometryDirection:
         sketch_selection = self._get_sketch_indices()
         draft_objects = self._get_draft_objects()
         if not sketch_selection and not draft_objects:
-            FreeCAD.Console.PrintWarning(
-                "HVAC - Select Sketch edge(s) or Draft Line/Wire object(s) to reverse.\n"
-            )
+            FreeCAD.Console.PrintWarning("HVAC - Select Sketch edge(s) or Draft Line/Wire object(s) to reverse.\n")
             return
-            
+
         doc = FreeCAD.ActiveDocument
         reversed_sketch_count = 0
         reversed_draft_count = 0
@@ -400,24 +400,13 @@ class CommandReverseGeometryDirection:
                 for geo_index in sorted(indices):
                     geo = sketch.Geometry[geo_index]
                     try:
-                        reversed_geometries[geo_index] = (
-                            self._reversed_sketch_geometry(geo)
-                        )
+                        reversed_geometries[geo_index] = self._reversed_sketch_geometry(geo)
                     except Exception as err:
-                        failed.append(
-                            "{}.Edge{}: {}".format(
-                                sketch.Name,
-                                geo_index + 1,
-                                err,
-                            )
-                        )
+                        failed.append("{}.Edge{}: {}".format(sketch.Name, geo_index + 1, err))
                 if not reversed_geometries:
                     continue
                 # Swap endpoint constraint references and replace geometry
-                self._swap_endpoint_constraint_refs(
-                    sketch,
-                    reversed_geometries.keys(),
-                )
+                self._swap_endpoint_constraint_refs(sketch, reversed_geometries.keys())
                 for geo_index, new_geo in reversed_geometries.items():
                     self._replace_sketch_geometry(sketch, geo_index, new_geo)
                     reversed_sketch_count += 1
@@ -425,9 +414,7 @@ class CommandReverseGeometryDirection:
                 try:
                     sketch.solve()
                 except Exception as e:
-                    FreeCAD.Console.PrintWarning(
-                        "HVAC - Sketch solve failed: {}\n".format(e)
-                    )
+                    FreeCAD.Console.PrintWarning("HVAC - Sketch solve failed: {}\n".format(e))
                 sketch.recompute()
             # -----------------------------------------
             # Reverse selected Draft objects
@@ -438,12 +425,7 @@ class CommandReverseGeometryDirection:
                     obj.recompute()
                     reversed_draft_count += 1
                 except Exception as err:
-                    failed.append(
-                        "{}: {}".format(
-                            getattr(obj, "Name", "<unknown>"),
-                            err,
-                        )
-                    )
+                    failed.append("{}: {}".format(getattr(obj, "Name", "<unknown>"), err))
             doc.recompute()
             doc.commitTransaction()
         except Exception:
@@ -454,42 +436,38 @@ class CommandReverseGeometryDirection:
         if total:
             FreeCAD.Console.PrintMessage(
                 "HVAC - Reversed direction of {} item(s): {} sketch edge(s), {} Draft object(s).\n".format(
-                    total,
-                    reversed_sketch_count,
-                    reversed_draft_count,
+                    total, reversed_sketch_count, reversed_draft_count
                 )
             )
         for msg in failed:
-            FreeCAD.Console.PrintWarning(
-                "HVAC - Could not reverse {}\n".format(msg)
-            )
+            FreeCAD.Console.PrintWarning("HVAC - Could not reverse {}\n".format(msg))
 
     # =================================================
     # Reverse geometry direction helpers
     # =================================================
-    
+
     def _get_sketch_indices(self):
         """
         Return {sketch: set(geo_indices)} for selected non-construction sketch edges.
-    
+
         Handles both:
             1. Sketch edit mode:
             selected EdgeN -> Nth visible/non-construction sketch geometry
-    
+
             2. Normal 3D view mode:
             selected EdgeN -> sketch.Shape EdgeN -> matched back to sketch.Geometry
         """
-            
+
         result = {}
-    
+
         for sel in Gui.Selection.getSelectionEx():
             sketch = getattr(sel, "Object", None)
             if not hvaclib.isSketch(sketch):
                 continue
-    
+
             # Check whether this sketch is currently in edit mode.
             in_edit = Gui.ActiveDocument.getInEdit() is sketch.ViewObject
-    
+
             # Find valid geometric indices
             visible_geo_indices = []
             for geo_index, geo in enumerate(sketch.Geometry):
@@ -500,13 +478,10 @@ class CommandReverseGeometryDirection:
                     continue
                 # Add valid geometry index to the list.
                 visible_geo_indices.append(geo_index)
-    
+
             # Edit-mode sketcher edge mapping.
             if in_edit:
-                edge_to_geo = {
-                    edge_no: geo_index
-                    for edge_no, geo_index in enumerate(visible_geo_indices, start=1)
-                }
+                edge_to_geo = {edge_no: geo_index for edge_no, geo_index in enumerate(visible_geo_indices, start=1)}
             else:
                 edge_to_geo = {}
 
@@ -524,50 +499,50 @@ class CommandReverseGeometryDirection:
                         selected_edge = sketch.Shape.Edges[edge_no - 1]
                     except Exception:
                         return None
-    
+
                 if getattr(selected_edge, "ShapeType", "") != "Edge":
                     return None
-    
+
                 try:
                     diag = sketch.Shape.BoundBox.DiagonalLength
                 except Exception:
                     diag = 1.0
-    
+
                 tol = 1e-7 * max(1.0, diag)
-    
+
                 best_geo = None
                 best_score = None
-    
+
                 for geo_index in visible_geo_indices:
                     geo = sketch.Geometry[geo_index]
-    
+
                     try:
                         geo_shape = geo.toShape()
                     except Exception:
                         continue
-    
+
                     try:
                         dist = selected_edge.distToShape(geo_shape)[0]
                         length_diff = abs(selected_edge.Length - geo_shape.Length)
                     except Exception:
                         continue
-    
+
                     if dist <= tol and length_diff <= tol:
                         score = dist + length_diff
                         if best_score is None or score < best_score:
                             best_score = score
                             best_geo = geo_index
-    
+
                 return best_geo
-    
+
             # Find selected geometry indices.
 
             indices = set()
 
-            for sub in (getattr(sel, "SubElementNames", None) or []):
+            for sub in getattr(sel, "SubElementNames", None) or []:
                 if not sub.startswith("Edge"):
                     continue
-    
+
                 geo_index = None
 
                 if not in_edit:
@@ -578,45 +553,39 @@ class CommandReverseGeometryDirection:
                         selected_edge_no = int(sub[4:])
                     except ValueError:
                         continue
-                
+
                     geo_index = edge_to_geo.get(selected_edge_no)
-                
+
                     if geo_index is not None and not in_edit:
                         FreeCAD.Console.PrintWarning(
                             "HVAC - Used fallback EdgeN mapping for {}.{}; "
-                            "normal-view Sketch.Shape edge order may be unstable.\n".format(
-                                sketch.Name,
-                                sub,
-                            )
+                            "normal-view Sketch.Shape edge order may be unstable.\n".format(sketch.Name, sub)
                         )
-    
+
                 if geo_index is None:
                     FreeCAD.Console.PrintWarning(
-                        "HVAC - Could not map {}.{} to sketch geometry.\n".format(
-                            sketch.Name,
-                            sub,
-                        )
+                        "HVAC - Could not map {}.{} to sketch geometry.\n".format(sketch.Name, sub)
                     )
                     continue
-    
+
                 indices.add(geo_index)
-    
+
             if indices:
                 result.setdefault(sketch, set()).update(indices)
-    
+
         return result
-    
+
     def _get_draft_objects(self):
-            """Return list of unique selected Draft wire/line objects."""
-            seen = set()
-            result = []
-            for sel in Gui.Selection.getSelectionEx():
-                obj = getattr(sel, "Object", None)
-                if hvaclib.isWire(obj) and obj.Name not in seen:
-                    seen.add(obj.Name)
-                    result.append(obj)
-            return result
-    
+        """Return list of unique selected Draft wire/line objects."""
+        seen = set()
+        result = []
+        for sel in Gui.Selection.getSelectionEx():
+            obj = getattr(sel, "Object", None)
+            if hvaclib.isWire(obj) and obj.Name not in seen:
+                seen.add(obj.Name)
+                result.append(obj)
+        return result
+
     def _reversed_sketch_geometry(self, geo):
         """
         Return a reversed copy of a Sketcher geometry object.
@@ -638,17 +607,10 @@ class CommandReverseGeometryDirection:
         if "LineSegment" in geo.TypeId or "LineSegment" in geo.__class__.__name__:
             sp = getattr(geo, "StartPoint", None)
             ep = getattr(geo, "EndPoint", None)
-            return Part.LineSegment( 
-                FreeCAD.Vector(ep),
-                FreeCAD.Vector(sp),
-            )
+            return Part.LineSegment(FreeCAD.Vector(ep), FreeCAD.Vector(sp))
         # Fallback for unsupported geometry types.
-        raise TypeError(
-            "Unsupported sketch geometry type: {}".format(
-                geo.TypeId or geo.__class__.__name__
-            )
-        )
-    
+        raise TypeError("Unsupported sketch geometry type: {}".format(geo.TypeId or geo.__class__.__name__))
+
     def _replace_sketch_geometry(self, sketch, geo_index, new_geo):
         """
         Replace one geometry item in a sketch.
@@ -663,7 +625,7 @@ class CommandReverseGeometryDirection:
         geos = list(sketch.Geometry)
         geos[geo_index] = new_geo
         sketch.Geometry = geos
-    
+
     def _swap_endpoint_constraint_refs(self, sketch, reversed_indices):
         """
         Keep endpoint constraints attached to the same physical endpoint
@@ -675,13 +637,9 @@ class CommandReverseGeometryDirection:
         reversed_indices = set(reversed_indices)
         constraints = list(getattr(sketch, "Constraints", []) or [])
         changed = False
-    
+
         for c in constraints:
-            for geo_attr, pos_attr in (
-                ("First", "FirstPos"),
-                ("Second", "SecondPos"),
-                ("Third", "ThirdPos"),
-            ):
+            for geo_attr, pos_attr in (("First", "FirstPos"), ("Second", "SecondPos"), ("Third", "ThirdPos")):
                 if not hasattr(c, geo_attr) or not hasattr(c, pos_attr):
                     continue
                 try:
@@ -691,21 +649,21 @@ class CommandReverseGeometryDirection:
                     continue
                 if geo_id not in reversed_indices:
                     continue
-    
+
                 if pos_id == 1:
                     setattr(c, pos_attr, 2)
                     changed = True
                 elif pos_id == 2:
                     setattr(c, pos_attr, 1)
                     changed = True
-    
+
         if changed:
             sketch.Constraints = constraints
-    
+
     def _reverse_draft_object_direction(self, obj):
         """
         Reverse Draft object direction by changing parametric properties.
-    
+
         Do not reverse obj.Shape directly.
         """
         # Draft Wire / Polyline / BSpline-like path.
@@ -723,11 +681,7 @@ class CommandReverseGeometryDirection:
             obj.End = start
             return
         # Unsupported object type.
-        raise TypeError(
-            "Unsupported Draft object type: {}".format(
-                getattr(obj, "TypeId", type(obj).__name__)
-            )
-        )
+        raise TypeError("Unsupported Draft object type: {}".format(getattr(obj, "TypeId", type(obj).__name__)))
 
 
 class CommandEditDuctDirections:
@@ -740,10 +694,7 @@ class CommandEditDuctDirections:
     def GetResources(self):
         return {
             "Pixmap": hvaclib.get_icon_path("ReverseDirection.svg"),
-            "MenuText": QT_TRANSLATE_NOOP(
-                "HVAC_EditDuctDirections",
-                "Edit Directions",
-            ),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditDuctDirections", "Edit Directions"),
             "ToolTip": QT_TRANSLATE_NOOP(
                 "HVAC_EditDuctDirections",
                 "Enter direction edit mode. Select base route elements to reverse their duct direction.",
@@ -776,7 +727,7 @@ class CommandEditDuctDirections:
 
         self.session.start()
         Gui.Control.showDialog(self.task_panel)
-            
+
 
 class CommandDeleteDuctNetwork:
     """Delete a selected HVAC Duct Network."""
@@ -785,9 +736,11 @@ class CommandDeleteDuctNetwork:
         return text
 
     def GetResources(self):
-        return {'Pixmap': "",
-                'MenuText': QT_TRANSLATE_NOOP('HVAC_DeleteDuctNetwork', 'Delete Network'),
-                'ToolTip': QT_TRANSLATE_NOOP('HVAC_DeleteDuctNetwork', 'Delete the selected HVAC Duct Network')}
+        return {
+            "Pixmap": "",
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_DeleteDuctNetwork", "Delete Network"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_DeleteDuctNetwork", "Delete the selected HVAC Duct Network"),
+        }
 
     def IsActive(self):
         if Gui.ActiveDocument:
@@ -801,19 +754,22 @@ class CommandDeleteDuctNetwork:
         selected_hvac_networks = hvaclib.selectedHVACNetworks()
         if selected_hvac_networks:
             Network.delete_duct_networks(selected_hvac_networks)
-            
-    
+
+
 class CommandCreateSketch:
     """interactively adds a sketch to the currently active network"""
-    
+
     def QT_TRANSLATE_NOOP(self, text):
         return text
-    
+
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("NewSketch.svg"),
-            "MenuText": QT_TRANSLATE_NOOP('HVAC_CreateSketch', 'New Sketch'),
-            "ToolTip": QT_TRANSLATE_NOOP('HVAC_CreateSketch', 'Create a constrained sketch for defining routing of ducts inside the active duct network')
+            "Pixmap": hvaclib.get_icon_path("NewSketch.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateSketch", "New Sketch"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_CreateSketch",
+                "Create a constrained sketch for defining routing of ducts inside the active duct network",
+            ),
         }
 
     def IsActive(self):
@@ -823,7 +779,7 @@ class CommandCreateSketch:
         net = hvaclib.activeHVACNetwork()
         if net:
             createSketchInteractive(net)
-            
+
 
 class CommandCreateLine:
     """Interactively adds Draft line objects to the currently active network."""
@@ -833,11 +789,10 @@ class CommandCreateLine:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("CreateWire.svg"),
+            "Pixmap": hvaclib.get_icon_path("CreateWire.svg"),
             "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateLine", "New Straight"),
             "ToolTip": QT_TRANSLATE_NOOP(
-                "HVAC_CreateLine",
-                "Create straight duct routes inside the active duct network"
+                "HVAC_CreateLine", "Create straight duct routes inside the active duct network"
             ),
         }
 
@@ -848,8 +803,8 @@ class CommandCreateLine:
         net = hvaclib.activeHVACNetwork()
         if net:
             createDraftLineInteractive(net)
-            
-            
+
+
 class CommandCreateSpline:
     """Interactively adds Draft Spline object to the currently active network."""
 
@@ -858,12 +813,9 @@ class CommandCreateSpline:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("CreateSpline.svg"),
+            "Pixmap": hvaclib.get_icon_path("CreateSpline.svg"),
             "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateSpline", "New Curved"),
-            "ToolTip": QT_TRANSLATE_NOOP(
-                "HVAC_CreateLine",
-                "Create curved duct routes inside the active duct network"
-            ),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_CreateLine", "Create curved duct routes inside the active duct network"),
         }
 
     def IsActive(self):
@@ -872,9 +824,9 @@ class CommandCreateSpline:
     def Activated(self):
         net = hvaclib.activeHVACNetwork()
         if net:
-            createDraftLineInteractive(net, linetype='BSpline')
-          
-            
+            createDraftLineInteractive(net, linetype="BSpline")
+
+
 class CommandEditType:
     """Edit library/type selection of selected HVAC geometry."""
 
@@ -886,10 +838,12 @@ class CommandEditType:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("EditType.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_EditType', 'Edit Type'),
-            'ToolTip': QT_TRANSLATE_NOOP('HVAC_EditType', 'Edit library/ type of selected duct segment(s) or junction(s)'),
-            'CmdType': 'ForEdit',
+            "Pixmap": hvaclib.get_icon_path("EditType.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditType", "Edit Type"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditType", "Edit library/ type of selected duct segment(s) or junction(s)"
+            ),
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -924,15 +878,10 @@ class CommandEditType:
         has_segments = any(hvaclib.isDuctSegment(o) for o in selected_geom)
         has_components = any(hvaclib.isDuctComponent(o) for o in selected_geom)
         if has_segments and has_components:
-            FreeCAD.Console.PrintWarning(
-                "HVAC - Please select only segments or only junctions/components.\n"
-            )
+            FreeCAD.Console.PrintWarning("HVAC - Please select only segments or only junctions/components.\n")
             return
 
-        self.task_panel = TaskPanelTypeEditor(
-            selected_geom,
-            apply_callback=Network.DuctNetwork.applyTypeSelection,
-        )
+        self.task_panel = TaskPanelTypeEditor(selected_geom, apply_callback=Network.DuctNetwork.applyTypeSelection)
         Gui.Control.showDialog(self.task_panel)
 
 
@@ -953,13 +902,13 @@ class CommandEditMaterial:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("EditMaterial.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_EditMaterial', 'Edit Material'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_EditMaterial',
-                'Assign native FreeCAD materials to each construction layer of the selected duct segment(s)/component(s)'
+            "Pixmap": hvaclib.get_icon_path("EditMaterial.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditMaterial", "Edit Material"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditMaterial",
+                "Assign native FreeCAD materials to each construction layer of the selected duct segment(s)/component(s)",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -990,10 +939,7 @@ class CommandEditMaterial:
         if not targets:
             return
 
-        self.task_panel = TaskPanelEditMaterial(
-            targets,
-            apply_callback=Network.DuctNetwork.applyMaterialSelection,
-        )
+        self.task_panel = TaskPanelEditMaterial(targets, apply_callback=Network.DuctNetwork.applyMaterialSelection)
         Gui.Control.showDialog(self.task_panel)
 
 
@@ -1039,13 +985,13 @@ class CommandEditInlineComponents:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("EditInlineComponent.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_EditInlineComponents', 'Edit Inline Components'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_EditInlineComponents',
-                'View, add, or remove inline devices (dampers, silencers, ...) on a junction'
+            "Pixmap": hvaclib.get_icon_path("EditInlineComponent.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditInlineComponents", "Edit Inline Components"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditInlineComponents",
+                "View, add, or remove inline devices (dampers, silencers, ...) on a junction",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1076,13 +1022,12 @@ class CommandEditPlacement:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("EditPlacement.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_EditPlacement', 'Edit Placement'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_EditPlacement',
-                'Edit Attachment, User offset and Profile X axis of selected duct segment(s)'
+            "Pixmap": hvaclib.get_icon_path("EditPlacement.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditPlacement", "Edit Placement"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditPlacement", "Edit Attachment, User offset and Profile X axis of selected duct segment(s)"
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1093,18 +1038,18 @@ class CommandEditPlacement:
 
     def Activated(self):
         from ..ui.TaskPanel import TaskPanelSegmentPlacementEditor
+
         selected_geom = hvaclib.selectedGeometryObjects() or []
         selected_segments = [o for o in selected_geom if hvaclib.isDuctSegment(o)]
         if not selected_segments:
             return
 
         self.task_panel = TaskPanelSegmentPlacementEditor(
-            selected_segments,
-            apply_callback=Network.DuctNetwork.applyPlacementSelection,
+            selected_segments, apply_callback=Network.DuctNetwork.applyPlacementSelection
         )
         Gui.Control.showDialog(self.task_panel)
-        
-        
+
+
 class CommandEditNetworkTypeDefaults:
     """Edit network-level HVAC type defaults."""
 
@@ -1113,10 +1058,10 @@ class CommandEditNetworkTypeDefaults:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("Defaults.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_NetworkTypeDefaults', 'Network Defaults'),
-            'ToolTip': QT_TRANSLATE_NOOP('HVAC_NetworkTypeDefaults', 'Edit default settings for the active network'),
-            'CmdType': 'ForEdit',
+            "Pixmap": hvaclib.get_icon_path("Defaults.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_NetworkTypeDefaults", "Network Defaults"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_NetworkTypeDefaults", "Edit default settings for the active network"),
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1131,10 +1076,7 @@ class CommandEditNetworkTypeDefaults:
         if net is None:
             return
 
-        self.task_panel = TaskPanelNetworkTypeDefaults(
-            net,
-            apply_callback=Network.DuctNetwork.applyNetworkTypeDefaults,
-        )
+        self.task_panel = TaskPanelNetworkTypeDefaults(net, apply_callback=Network.DuctNetwork.applyNetworkTypeDefaults)
         Gui.Control.showDialog(self.task_panel)
 
 
@@ -1146,13 +1088,12 @@ class CommandCalculateAirflow:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("CalculateAirflow.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_CalculateAirflow', 'Calculate Airflow'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_CalculateAirflow',
-                'Solve airflow and pressure drop for the active network'
+            "Pixmap": hvaclib.get_icon_path("CalculateAirflow.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_CalculateAirflow", "Calculate Airflow"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_CalculateAirflow", "Solve airflow and pressure drop for the active network"
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1198,13 +1139,13 @@ class CommandSizeDucts:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("SizeDucts.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_SizeDucts', 'Size Ducts'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_SizeDucts',
-                'Compute proposed duct sizes for the active network from a target velocity or friction rate'
+            "Pixmap": hvaclib.get_icon_path("SizeDucts.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_SizeDucts", "Size Ducts"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_SizeDucts",
+                "Compute proposed duct sizes for the active network from a target velocity or friction rate",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1228,14 +1169,14 @@ class CommandRenumberNetwork:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("RenumberNetwork.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_RenumberNetwork', 'Renumber Network'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_RenumberNetwork',
-                'Assign documentation numbers (D.../J...) to the network\'s segments, '
-                'junctions and components, walking outward from a source terminal'
+            "Pixmap": hvaclib.get_icon_path("RenumberNetwork.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_RenumberNetwork", "Renumber Network"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_RenumberNetwork",
+                "Assign documentation numbers (D.../J...) to the network's segments, "
+                "junctions and components, walking outward from a source terminal",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1277,12 +1218,10 @@ class CommandSelectAllSegments:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("SelectSegments.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_SelectAllSegments', 'Select All Segments'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_SelectAllSegments', 'Select every duct segment in the network'
-            ),
-            'CmdType': 'ForEdit',
+            "Pixmap": hvaclib.get_icon_path("SelectSegments.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_SelectAllSegments", "Select All Segments"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_SelectAllSegments", "Select every duct segment in the network"),
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1303,12 +1242,12 @@ class CommandSelectAllComponents:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("SelectComponents.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_SelectAllComponents', 'Select All Components'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_SelectAllComponents', 'Select every junction fitting (Primary and Inline) in the network'
+            "Pixmap": hvaclib.get_icon_path("SelectComponents.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_SelectAllComponents", "Select All Components"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_SelectAllComponents", "Select every junction fitting (Primary and Inline) in the network"
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1329,13 +1268,13 @@ class CommandResetTypesToNetworkDefaults:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("ResetType.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_ResetTypesToDefaults', 'Reset to Defaults'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_ResetTypesToDefaults',
-                'Reset the type and placement options of selected duct segment(s) to their owner network defaults'
+            "Pixmap": hvaclib.get_icon_path("ResetType.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_ResetTypesToDefaults", "Reset to Defaults"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_ResetTypesToDefaults",
+                "Reset the type and placement options of selected duct segment(s) to their owner network defaults",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1350,21 +1289,19 @@ class CommandResetTypesToNetworkDefaults:
             return
 
         Network.DuctNetwork.resetObjectsToNetworkDefaults(selected_geom)
-        
-        FreeCAD.Console.PrintMessage(
-            "HVAC - Reset {} object(s) to network defaults.\n".format(len(selected_geom))
-        )
-        
+
+        FreeCAD.Console.PrintMessage("HVAC - Reset {} object(s) to network defaults.\n".format(len(selected_geom)))
+
 
 class CommandReloadHVACLibraries:
     """Reload HVAC libraries from configured search paths."""
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("ModifyDuctsIcon.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_ReloadLibraries', 'Reload Libraries'),
-            'ToolTip': QT_TRANSLATE_NOOP('HVAC_ReloadLibraries', 'Reload HVAC libraries from disk'),
-            'CmdType': 'ForEdit',
+            "Pixmap": hvaclib.get_icon_path("ModifyDuctsIcon.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_ReloadLibraries", "Reload Libraries"),
+            "ToolTip": QT_TRANSLATE_NOOP("HVAC_ReloadLibraries", "Reload HVAC libraries from disk"),
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1378,8 +1315,8 @@ class CommandReloadHVACLibraries:
             proxy = getattr(net, "Proxy", None)
             if proxy is not None:
                 proxy.requestSync(rebuild_all=True)
-        
-        
+
+
 def _is_hvac_object(obj):
     """A network object or base geometry: never a model to turn into equipment or a custom fitting."""
     checks = (
@@ -1445,15 +1382,15 @@ class CommandCreateEquipment:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("CreateEquipment.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_CreateEquipment', 'Create Custom Equipment'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_CreateEquipment',
-                'Make the selected App::Part or solid (a modelled AHU, fan, ...) an HVAC equipment, then add its ports '
-                '(supply, return, outdoor air, exhaust) on picked faces. A duct drawn to end on a port is connected to '
-                'it automatically. Use Edit Ports to change the ports later',
+            "Pixmap": hvaclib.get_icon_path("CreateEquipment.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateEquipment", "Create Custom Equipment"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_CreateEquipment",
+                "Make the selected App::Part or solid (a modelled AHU, fan, ...) an HVAC equipment, then add its ports "
+                "(supply, return, outdoor air, exhaust) on picked faces. A duct drawn to end on a port is connected to "
+                "it automatically. Use Edit Ports to change the ports later",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1551,15 +1488,15 @@ class CommandCreateCustomFitting:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("CreateCustomFitting.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_CreateCustomFitting', 'Create Custom Fitting'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_CreateCustomFitting',
-                'Use the selected App::Part or solid (a modelled fitting) as a custom junction fitting, then add its '
-                'ports on picked faces. Ducts drawn to end on its ports become one junction that uses the fitting '
-                'where it is modelled. Use Edit Ports to change the ports later',
+            "Pixmap": hvaclib.get_icon_path("CreateCustomFitting.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_CreateCustomFitting", "Create Custom Fitting"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_CreateCustomFitting",
+                "Use the selected App::Part or solid (a modelled fitting) as a custom junction fitting, then add its "
+                "ports on picked faces. Ducts drawn to end on its ports become one junction that uses the fitting "
+                "where it is modelled. Use Edit Ports to change the ports later",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1620,15 +1557,15 @@ class CommandEditPorts:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("EditPorts.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_EditPorts', 'Edit Ports'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_EditPorts',
-                'Edit the ports of the selected equipment (by kind: supply, return, outdoor air, exhaust; and its '
-                'internal pressure drop) or custom fitting (and the junctions it fits): add a port on a picked face, '
-                'move, rename or remove one',
+            "Pixmap": hvaclib.get_icon_path("EditPorts.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_EditPorts", "Edit Ports"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_EditPorts",
+                "Edit the ports of the selected equipment (by kind: supply, return, outdoor air, exhaust; and its "
+                "internal pressure drop) or custom fitting (and the junctions it fits): add a port on a picked face, "
+                "move, rename or remove one",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
@@ -1693,27 +1630,41 @@ class CommandLayerVisibility:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("LayerVisibility.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_LayerVisibility', 'Layer Visibility'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_LayerVisibility',
-                'Show or hide construction layers (by role) and construction features of the active network. '
-                'Display only, applied at once',
+            "Pixmap": hvaclib.get_icon_path("LayerVisibility.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_LayerVisibility", "Layer Visibility"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_LayerVisibility",
+                "Show or hide construction layers (by role) and construction features of the active network. "
+                "Display only, applied at once",
             ),
-            'CmdType': 'ForEdit',
+            "CmdType": "ForEdit",
         }
 
     def IsActive(self):
-        net = hvaclib.activeHVACNetwork()
-        return net is not None and net.Document == FreeCAD.ActiveDocument
+        return FreeCAD.ActiveDocument is not None
 
     def Activated(self):
         from ..ui.TaskPanel import TaskPanelLayerVisibility
 
         net = hvaclib.activeHVACNetwork()
-        if net is None:
+        doc = FreeCAD.ActiveDocument
+        if doc is None:
             return
+        if net is None or net.Document != doc:
+            menu = QtWidgets.QMenu(Gui.getMainWindow())
+            populate_layer_visibility_menu(menu)
+            menu.exec_(QtGui.QCursor.pos())
+            return
+        from .OpeningViewProvider import overlays_visible, set_overlays_visible
+
         self.task_panel = TaskPanelLayerVisibility(net)
+        openings = QtWidgets.QGroupBox(translate("HVAC_LayerVisibility", "Openings"))
+        layout = QtWidgets.QVBoxLayout(openings)
+        show = QtWidgets.QCheckBox(translate("HVAC_LayerVisibility", "Show openings"))
+        show.setChecked(overlays_visible(doc))
+        show.toggled.connect(lambda visible: set_overlays_visible(doc, visible))
+        layout.addWidget(show)
+        self.task_panel.form.layout().insertWidget(self.task_panel.form.layout().count() - 1, openings)
         Gui.Control.showDialog(self.task_panel)
 
 
@@ -1724,12 +1675,13 @@ def populate_layer_visibility_menu(menu):
     (QWidgetAction) keep it open, so several layers can be switched in one go.
     """
     from ..ui.TaskPanel import layer_visibility_entries, set_layer_visibility
+    from .OpeningViewProvider import overlays_visible, set_overlays_visible
 
-    net = hvaclib.activeHVACNetwork()
-    entries = layer_visibility_entries(net) if net is not None else []
-    if not entries:
-        menu.addAction(translate("HVAC_LayerVisibility", "No active network")).setEnabled(False)
+    doc = FreeCAD.ActiveDocument
+    if doc is None:
         return
+    net = hvaclib.activeHVACNetwork()
+    entries = layer_visibility_entries(net) if net is not None and net.Document == doc else []
     checks = []
     for prop_name, label in entries:
         check = QtWidgets.QCheckBox(label)
@@ -1743,9 +1695,14 @@ def populate_layer_visibility_menu(menu):
         action.setDefaultWidget(holder)
         menu.addAction(action)
         checks.append(check)
-    menu.addSeparator()
-    show_all = menu.addAction(translate("HVAC_LayerVisibility", "Show All"))
-    show_all.triggered.connect(lambda: [check.setChecked(True) for check in checks])
+    if checks:
+        show_all = menu.addAction(translate("HVAC_LayerVisibility", "Show All"))
+        show_all.triggered.connect(lambda: [check.setChecked(True) for check in checks])
+        menu.addSeparator()
+    show = menu.addAction(translate("HVAC_LayerVisibility", "Show openings"))
+    show.setCheckable(True)
+    show.setChecked(overlays_visible(doc))
+    show.toggled.connect(lambda visible: set_overlays_visible(doc, visible))
 
 
 class CommandExportIFC:
@@ -1753,12 +1710,12 @@ class CommandExportIFC:
 
     def GetResources(self):
         return {
-            'Pixmap': hvaclib.get_icon_path("ExportIFC.svg"),
-            'MenuText': QT_TRANSLATE_NOOP('HVAC_ExportIFC', 'Export IFC'),
-            'ToolTip': QT_TRANSLATE_NOOP(
-                'HVAC_ExportIFC',
-                'Export the selected duct networks (or all of them) to an IFC4 file: ducts, fittings, terminals '
-                'and equipment with their ports, connections, systems and insulation'
+            "Pixmap": hvaclib.get_icon_path("ExportIFC.svg"),
+            "MenuText": QT_TRANSLATE_NOOP("HVAC_ExportIFC", "Export IFC"),
+            "ToolTip": QT_TRANSLATE_NOOP(
+                "HVAC_ExportIFC",
+                "Export the selected duct networks (or all of them) to an IFC4 file: ducts, fittings, terminals "
+                "and equipment with their ports, connections, systems and insulation",
             ),
         }
 
@@ -1768,13 +1725,43 @@ class CommandExportIFC:
     def Activated(self):
         import os
 
-        from ..ifc.export import IfcExportError, export_networks
+        from ..ifc.export import IfcExportError, building_objects, export_networks
 
         # Step 1: which networks, and where to.
         networks = hvaclib.selectedHVACNetworks() or hvaclib.allHVACNetworks() or []
         if not networks:
             return
         doc = networks[0].Document
+        # Keep the original single-step workflow in documents without BIM objects.
+        bim_objects = []
+        if building_objects(doc.Objects)[0]:
+            choices = [
+                translate("HVAC_ExportIFC", "Networks only"),
+                translate("HVAC_ExportIFC", "Networks and selected BIM objects"),
+                translate("HVAC_ExportIFC", "All networks and building"),
+            ]
+            choice, ok = QtWidgets.QInputDialog.getItem(
+                Gui.getMainWindow(),
+                translate("HVAC_ExportIFC", "Export IFC"),
+                translate("HVAC_ExportIFC", "Export scope"),
+                choices,
+                0,
+                False,
+            )
+            if not ok:
+                return
+            if choice == choices[1]:
+                bim_objects = Gui.Selection.getSelection()
+                if not building_objects(bim_objects)[0]:
+                    QtWidgets.QMessageBox.warning(
+                        Gui.getMainWindow(),
+                        "Export IFC",
+                        translate("HVAC_ExportIFC", "Select a BIM object or building group first."),
+                    )
+                    return
+            elif choice == choices[2]:
+                networks = hvaclib.allHVACNetworks(doc)
+                bim_objects = doc.Objects
         folder = os.path.dirname(doc.FileName) if doc.FileName else os.path.expanduser("~")
         default = os.path.join(folder, "{}.ifc".format(doc.Label))
         path, _filter = QtWidgets.QFileDialog.getSaveFileName(
@@ -1788,7 +1775,7 @@ class CommandExportIFC:
         # Step 2: export, then report what went into the file.
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            report = export_networks(networks, path)
+            report = export_networks(networks, path, bim_objects)
         except IfcExportError as err:
             QtWidgets.QApplication.restoreOverrideCursor()
             QtWidgets.QMessageBox.warning(Gui.getMainWindow(), translate("HVAC_ExportIFC", "Export IFC"), str(err))
@@ -1802,8 +1789,7 @@ class CommandExportIFC:
         for warning in report.warnings:
             FreeCAD.Console.PrintWarning("HVAC - ExportIFC - {}\n".format(warning))
         text = translate(
-            "HVAC_ExportIFC",
-            "Exported {} elements, {} ports, {} connections, {} coverings and {} systems to\n{}",
+            "HVAC_ExportIFC", "Exported {} elements, {} ports, {} connections, {} coverings and {} systems to\n{}"
         ).format(
             report.element_count,
             report.port_count,
@@ -1820,38 +1806,40 @@ class CommandExportIFC:
         QtWidgets.QMessageBox.information(Gui.getMainWindow(), translate("HVAC_ExportIFC", "Export IFC"), text)
 
 
-#=================================================
+# =================================================
 # Register Commands
-#=================================================
+# =================================================
 
 if FreeCAD.GuiUp:
-    FreeCAD.Gui.addCommand('HVAC_CreateDuctNetwork', CommandCreateDuctNetwork())
-    FreeCAD.Gui.addCommand('HVAC_ModifyDuctNetwork', CommandModifyDuctNetwork())
-    FreeCAD.Gui.addCommand('HVAC_EditBaseObject', CommandEditBaseObject())
-    FreeCAD.Gui.addCommand('HVAC_ReverseGeometryDirection', CommandReverseGeometryDirection())
+    FreeCAD.Gui.addCommand("HVAC_CreateDuctNetwork", CommandCreateDuctNetwork())
+    FreeCAD.Gui.addCommand("HVAC_ModifyDuctNetwork", CommandModifyDuctNetwork())
+    FreeCAD.Gui.addCommand("HVAC_EditBaseObject", CommandEditBaseObject())
+    FreeCAD.Gui.addCommand("HVAC_ReverseGeometryDirection", CommandReverseGeometryDirection())
     FreeCAD.Gui.addCommand("HVAC_EditDuctDirections", CommandEditDuctDirections())
-    FreeCAD.Gui.addCommand('HVAC_CreateVirtualJunction', CommandCreateVirtualJunction())
-    FreeCAD.Gui.addCommand('HVAC_DeleteDuctNetwork', CommandDeleteDuctNetwork())
-    FreeCAD.Gui.addCommand('HVAC_ActivateDuctNetwork', CommandActivateDuctNetwork())
+    FreeCAD.Gui.addCommand("HVAC_CreateVirtualJunction", CommandCreateVirtualJunction())
+    FreeCAD.Gui.addCommand("HVAC_DeleteDuctNetwork", CommandDeleteDuctNetwork())
+    FreeCAD.Gui.addCommand("HVAC_ActivateDuctNetwork", CommandActivateDuctNetwork())
     FreeCAD.Gui.addCommand("HVAC_CreateSketch", CommandCreateSketch())
     FreeCAD.Gui.addCommand("HVAC_CreateLine", CommandCreateLine())
     FreeCAD.Gui.addCommand("HVAC_CreateSpline", CommandCreateSpline())
-    FreeCAD.Gui.addCommand('HVAC_EditType', CommandEditType())
-    FreeCAD.Gui.addCommand('HVAC_EditMaterial', CommandEditMaterial())
-    FreeCAD.Gui.addCommand('HVAC_EditInlineComponents', CommandEditInlineComponents())
-    FreeCAD.Gui.addCommand('HVAC_EditPlacement', CommandEditPlacement())
-    FreeCAD.Gui.addCommand('HVAC_EditNetworkTypeDefaults', CommandEditNetworkTypeDefaults())
-    FreeCAD.Gui.addCommand('HVAC_CalculateAirflow', CommandCalculateAirflow())
-    FreeCAD.Gui.addCommand('HVAC_SizeDucts', CommandSizeDucts())
-    FreeCAD.Gui.addCommand('HVAC_ResetTypesToDefaults', CommandResetTypesToNetworkDefaults())
-    FreeCAD.Gui.addCommand('HVAC_RenumberNetwork', CommandRenumberNetwork())
-    FreeCAD.Gui.addCommand('HVAC_ExportIFC', CommandExportIFC())
-    FreeCAD.Gui.addCommand('HVAC_SelectAllSegments', CommandSelectAllSegments())
-    FreeCAD.Gui.addCommand('HVAC_SelectAllComponents', CommandSelectAllComponents())
-    FreeCAD.Gui.addCommand('HVAC_CreateEquipment', CommandCreateEquipment())
-    FreeCAD.Gui.addCommand('HVAC_AddEquipment', CommandAddEquipment())
-    FreeCAD.Gui.addCommand('HVAC_LayerVisibility', CommandLayerVisibility())
-    FreeCAD.Gui.addCommand('HVAC_CreateCustomFitting', CommandCreateCustomFitting())
-    FreeCAD.Gui.addCommand('HVAC_EditPorts', CommandEditPorts())
+    FreeCAD.Gui.addCommand("HVAC_EditType", CommandEditType())
+    FreeCAD.Gui.addCommand("HVAC_EditMaterial", CommandEditMaterial())
+    FreeCAD.Gui.addCommand("HVAC_EditInlineComponents", CommandEditInlineComponents())
+    FreeCAD.Gui.addCommand("HVAC_EditPlacement", CommandEditPlacement())
+    FreeCAD.Gui.addCommand("HVAC_EditNetworkTypeDefaults", CommandEditNetworkTypeDefaults())
+    FreeCAD.Gui.addCommand("HVAC_CalculateAirflow", CommandCalculateAirflow())
+    FreeCAD.Gui.addCommand("HVAC_SizeDucts", CommandSizeDucts())
+    FreeCAD.Gui.addCommand("HVAC_ResetTypesToDefaults", CommandResetTypesToNetworkDefaults())
+    FreeCAD.Gui.addCommand("HVAC_RenumberNetwork", CommandRenumberNetwork())
+    FreeCAD.Gui.addCommand("HVAC_CreateOpening", CommandCreateOpening())
+    FreeCAD.Gui.addCommand("HVAC_RemoveOpening", CommandRemoveOpening())
+    FreeCAD.Gui.addCommand("HVAC_ExportIFC", CommandExportIFC())
+    FreeCAD.Gui.addCommand("HVAC_SelectAllSegments", CommandSelectAllSegments())
+    FreeCAD.Gui.addCommand("HVAC_SelectAllComponents", CommandSelectAllComponents())
+    FreeCAD.Gui.addCommand("HVAC_CreateEquipment", CommandCreateEquipment())
+    FreeCAD.Gui.addCommand("HVAC_AddEquipment", CommandAddEquipment())
+    FreeCAD.Gui.addCommand("HVAC_LayerVisibility", CommandLayerVisibility())
+    FreeCAD.Gui.addCommand("HVAC_CreateCustomFitting", CommandCreateCustomFitting())
+    FreeCAD.Gui.addCommand("HVAC_EditPorts", CommandEditPorts())
     FreeCAD.Gui.addCommand("HVAC_EditEquipmentAttachment", CommandEditEquipmentAttachment())
-    FreeCAD.Gui.addCommand('HVAC_ReloadLibraries', CommandReloadHVACLibraries())  # Debug method
+    FreeCAD.Gui.addCommand("HVAC_ReloadLibraries", CommandReloadHVACLibraries())  # Debug method

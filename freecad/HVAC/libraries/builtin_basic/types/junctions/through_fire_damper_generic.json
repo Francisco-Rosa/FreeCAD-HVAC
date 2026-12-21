@@ -40,6 +40,16 @@
       }
     },
     {
+      "name": "InstallationClearance",
+      "prop_type": "App::PropertyLength",
+      "group": "Dimensions",
+      "description": "Installation clearance per side to copy to new openings. Set to the manufacturer's requirement",
+      "default": 0.0,
+      "validation": {
+        "minimum": 0.0
+      }
+    },
+    {
       "name": "FrameWidth",
       "prop_type": "App::PropertyLength",
       "group": "Dimensions",
