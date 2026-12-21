@@ -96,6 +96,7 @@ def createDraftLineInteractive(net, linetype="Line"):
         Gui.runCommand("Draft_Line")
     elif linetype == "BSpline":
         Gui.runCommand("Draft_BSpline")
+    obs.start_creation(getattr(FreeCAD, "activeDraftCommand", None))
 
 
 # =================================================
@@ -518,6 +519,8 @@ class CommandReverseGeometryDirection:
 
                     try:
                         geo_shape = geo.toShape()
+                        # The selected Shape edge already includes the sketch placement.
+                        geo_shape.Placement = sketch.Placement.multiply(geo_shape.Placement)
                     except Exception:
                         continue
 

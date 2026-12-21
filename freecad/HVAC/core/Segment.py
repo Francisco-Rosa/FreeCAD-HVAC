@@ -461,9 +461,11 @@ class DuctSegment:
             except Exception:
                 pass
 
-            # Create an edge based on the sketch geometry
+            # Keep the edge in its container so FreeCAD places the resulting duct once.
             try:
-                return Part.Edge(geo)
+                edge = Part.Edge(geo)
+                edge.Placement = src.Placement
+                return edge
             except Exception:
                 return None
 

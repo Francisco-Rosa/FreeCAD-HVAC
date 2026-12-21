@@ -28,6 +28,7 @@ import math
 
 import FreeCAD
 import FreeCADGui as Gui
+import Part
 from pivy import coin
 from PySide import QtCore, QtGui, QtWidgets
 from PySide.QtCore import QT_TRANSLATE_NOOP
@@ -112,19 +113,21 @@ class SketchObserver:
         if self._arrow_root is None:
             return
         self._arrow_root.removeAllChildren()
+        # The network view already inherits the container placement.
+        placement = self.tracked_sketch.Placement
         lines = [
-            (geo.StartPoint, geo.EndPoint)
+            (placement.multVec(geo.StartPoint), placement.multVec(geo.EndPoint))
             for geo in self.tracked_sketch.Geometry
-            if hasattr(geo, 'StartPoint') and hasattr(geo, 'EndPoint')
+            if hasattr(geo, "StartPoint") and hasattr(geo, "EndPoint")
         ]
         if lines:
             self._arrow_root.addChild(buildArrowCoinNodes(lines))
-        
+
     def slotChangedObject(self, obj, prop):
-        """Rebuild arrows whenever sketch geometry changes while editing."""
+        """Rebuild arrows when the sketch moves or its geometry changes."""
         if self.finished or self.tracked_sketch is None:
             return
-        if obj != self.tracked_sketch or prop != "Geometry":
+        if obj != self.tracked_sketch or prop not in ("Geometry", "Placement"):
             return
         self._sync_arrows()
 
@@ -173,8 +176,11 @@ class DraftLineObserver:
         self.tracked_objects = []
         self.finished = False
         self._seen_dialog = False
-        self._arrow_root = None  # For showing base direction arrows
-        
+        self._arrow_root = None
+        self._arrow_scene = None
+        self._draft_tool = None
+        self._preview_points = ()
+
         # Suspend sync to prevent transient sync requests while creating lines
         if self.network_obj and hasattr(self.network_obj, "Proxy") and self.network_obj.Proxy:
             self.network_obj.Proxy.suspendSync()
@@ -184,6 +190,14 @@ class DraftLineObserver:
         self._timer.timeout.connect(self.check_finished)
         self._timer.start()
 
+    def start_creation(self, tool):
+        if tool is None:
+            return
+        self._draft_tool = tool
+        # Draft's cursor preview uses document coordinates, even inside an App::Part.
+        self._attach_arrows(tool.view.getSceneGraph())
+        self._timer.setInterval(50)
+
     def slotCreatedObject(self, obj):
         """Called whenever a new object is created in the document."""
         if self.finished or self.edit_mode:
@@ -192,47 +206,98 @@ class DraftLineObserver:
             return
         if obj not in self.tracked_objects:
             self.tracked_objects.append(obj)
-            
+
+    def slotDeletedObject(self, obj):
+        if obj in self.tracked_objects:
+            self.tracked_objects.remove(obj)
+            self._sync_arrows()
+
     def set_modified_line(self, line):
         """Set the modified line and attach arrows if in edit mode."""
         if self.edit_mode:
             self.tracked_objects.append(line)
             self._attach_arrows()
-            
-    def _attach_arrows(self):
-        """Inject arrow separator into the sketch's Coin scene."""
-        try:
-            vp = self.network_obj.ViewObject
-            if vp is None:
+
+    def _attach_arrows(self, scene=None):
+        if scene is None:
+            view_obj = self.network_obj.ViewObject
+            if view_obj is None:
                 return
-            self._arrow_root = coin.SoSeparator()
-            vp.RootNode.addChild(self._arrow_root)
-        except Exception:
-            FreeCAD.Console.PrintError("Unable to attach arrows to sketch")
-            pass
-            
+            scene = view_obj.RootNode
+        self._arrow_scene = scene
+        self._arrow_root = coin.SoSeparator()
+        self._arrow_root.setName("HVAC_DraftDirectionArrows")
+        scene.addChild(self._arrow_root)
+
     def _detach_arrows(self):
-        """Remove arrow separator from the sketch's Coin scene."""
-        if self._arrow_root is None:
-            return
-        try:
-            vp = self.network_obj.ViewObject
-            if vp is not None:
-                vp.RootNode.removeChild(self._arrow_root)
-        except Exception:
-            pass
-        self._arrow_root = None
-        
+        if self._arrow_root is not None:
+            self._arrow_scene.removeChild(self._arrow_root)
+        self._arrow_root = self._arrow_scene = None
+
     def _sync_arrows(self):
         if self._arrow_root is None:
             return
         self._arrow_root.removeAllChildren()
         lines = []
         for obj in self.tracked_objects:
+            if self._draft_tool is not None:
+                # Draft's temporary preview object is not a finished route.
+                if not hvaclib.isWire(obj):
+                    continue
+                parent = obj.getParentGeoFeatureGroup()
+                if parent is not None:
+                    placement = parent.getGlobalPlacement()
+                    lines.extend(
+                        (placement.multVec(FreeCAD.Vector(*start)), placement.multVec(FreeCAD.Vector(*end)))
+                        for start, end in iter_line_segments_from_shape(obj)
+                    )
+                    continue
             lines.extend(iter_line_segments_from_shape(obj))
+
+        preview = self._preview_arrow()
+        if preview is not None:
+            lines.append(preview)
         if lines:
-            self._arrow_root.addChild(buildArrowCoinNodes(lines))
-        
+            arrows = buildArrowCoinNodes(lines)
+            if self._draft_tool is not None:
+                pick_style = coin.SoPickStyle()
+                pick_style.style.setValue(coin.SoPickStyle.UNPICKABLE)
+                arrows.insertChild(pick_style, 0)
+            self._arrow_root.addChild(arrows)
+
+    def _preview_arrow(self):
+        if len(self._preview_points) < 2:
+            return None
+        points = [FreeCAD.Vector(*xyz) for xyz in self._preview_points]
+        if len(points) == 2 or not getattr(self._draft_tool, "bsplinetrack", None):
+            return points[0], points[-1]
+
+        # Put the arrow tip and tangent on the same curve Draft is previewing.
+        curve = Part.BSplineCurve()
+        try:
+            closed = (points[0] - points[-1]).Length <= 1e-7
+            curve.interpolate(points[:-1] if closed else points, closed)
+            edge = curve.toShape()
+            length = edge.Length
+            parameter = edge.getParameterByLength(length * 0.6)
+            tip = edge.valueAt(parameter)
+            tangent = edge.tangentAt(parameter)
+        except Part.OCCError:
+            return None
+        return tip - tangent * (length * 0.6), tip + tangent * (length * 0.4)
+
+    def _update_preview(self):
+        tool = self._draft_tool
+        points = []
+        if tool is not None and FreeCAD.activeDraftCommand is tool and tool.node:
+            points = list(tool.node)
+            if tool.point is not None and (tool.point - points[-1]).Length > 1e-9:
+                points.append(tool.point)
+        preview_points = tuple(hvaclib.vec_to_xyz(point) for point in points)
+        if preview_points != self._preview_points:
+            self._preview_points = preview_points
+            self._sync_arrows()
+
     def slotChangedObject(self, obj, prop):
         """Rebuild arrows whenever line geometry changes while editing."""
         if self.finished or self.tracked_objects is None:
@@ -245,6 +310,7 @@ class DraftLineObserver:
         """Detect when the Draft command has been exited."""
         if self.finished:
             return
+        self._update_preview()
         # Draft Line normally opens a task panel/dialog while active.
         if Gui.Control.activeDialog():
             self._seen_dialog = True
