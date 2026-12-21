@@ -26,6 +26,7 @@
 import json
 import math
 from copy import copy
+from functools import cached_property
 
 import FreeCAD
 import Part
@@ -78,7 +79,7 @@ def _cutter(source, shape, clearance, include_insulation):
             raise ValueError("Choose a non-negative fitting clearance")
         envelope = fitting_envelope(source, include_insulation)
         axis = _fitting_axis(source) if clearance else None
-        return with_clearance(envelope, clearance, axis), {}
+        return shape_in_world(source, with_clearance(envelope, clearance, axis)), {}
 
     # Sweep between the actual trimmed and offset ends of the duct.
     profile, sizes = section(source, shape, clearance, include_insulation)
@@ -87,7 +88,7 @@ def _cutter(source, shape, clearance, include_insulation):
     if axis.Length < 1e-6:
         raise ValueError("The duct has no usable length")
     wire = HVACLibraryAPI.make_profile(profile, sizes, center=start, direction=axis, profile_x_axis=source.ProfileXAxis)
-    return HVACLibraryAPI.extrude(wire, axis, solid=True), sizes
+    return shape_in_world(source, HVACLibraryAPI.extrude(wire, axis, solid=True)), sizes
 
 
 def _fitting_axis(source):
@@ -135,6 +136,77 @@ def is_host(obj):
     return hasattr(obj, "Subtractions") and getattr(obj, "IfcType", "") in ("Wall", "Slab", "Wall Standard Case")
 
 
+def _placement_parent(obj):
+    get_parent = getattr(obj, "getParentGeoFeatureGroup", None)
+    return get_parent() if get_parent else None
+
+
+def _placed_shape(shape, placement):
+    if shape.isNull():
+        return shape
+    result = shape.copy()
+    result.Placement = placement.multiply(shape.Placement)
+    return result
+
+
+def shape_in_world(obj, shape):
+    """Move a Shape from its object's container coordinates to world coordinates."""
+    parent = _placement_parent(obj)
+    return _placed_shape(shape, parent.getGlobalPlacement()) if parent is not None else shape
+
+
+def _shape_in_container(obj, shape):
+    parent = _placement_parent(obj)
+    return _placed_shape(shape, parent.getGlobalPlacement().inverse()) if parent is not None else shape
+
+
+def _move_to_host_container(opening, host):
+    parent = _placement_parent(host)
+    current = _placement_parent(opening)
+    if current == parent:
+        return False
+    if parent is not None:
+        parent.addObject(opening)
+    elif current is not None:
+        current.removeObject(opening)
+    return True
+
+
+def _inside_container(obj, container):
+    parent = _placement_parent(obj)
+    while parent is not None:
+        if parent == container:
+            return True
+        parent = _placement_parent(parent)
+    return False
+
+
+class _OpeningPlacementObserver:
+    def slotChangedObject(self, obj, prop):
+        if prop not in ("Placement", "Group") or not obj.hasExtension("App::GeoFeatureGroupExtension"):
+            return
+        doc = obj.Document
+        if doc.Restoring:
+            return
+        # Container edits can change world placement without touching the
+        # source link. A Group edit can also move an object out of a container.
+        for opening in doc.Objects:
+            if is_opening(opening) and (
+                prop == "Group" or _inside_container(opening, obj) or _inside_container(opening.Source, obj)
+            ):
+                opening.touch()
+
+
+_placement_observer = None
+
+
+def _observe_container_placements():
+    global _placement_observer
+    if _placement_observer is None:
+        _placement_observer = _OpeningPlacementObserver()
+        FreeCAD.addDocumentObserver(_placement_observer)
+
+
 class _UncutHost:
     """Let BIM build the uncut shape without writing to the document."""
 
@@ -156,7 +228,7 @@ def host_solid(host):
         getattr(link, "Host", None) == host or host in (getattr(link, "Hosts", None) or [])
         for link in host.InListRecursive
     ):
-        return host.Shape
+        return shape_in_world(host, host.Shape)
 
     snapshot = _UncutHost(host)
     snapshot.Proxy.execute(snapshot)
@@ -165,7 +237,7 @@ def host_solid(host):
         raise ValueError("Could not build the wall or slab before its subtractions")
     if "Placement" in vars(snapshot):
         shape.Placement = snapshot.Placement
-    return shape
+    return shape_in_world(host, shape)
 
 
 def penetration(cutter, host_shape):
@@ -188,7 +260,7 @@ class HVACOpening:
     """The BIM host depends on this solid, which in turn depends on the HVAC source."""
 
     def __init__(self, obj, source, host, clearance, shape, include_insulation):
-        obj.addProperty("App::PropertyLink", "Source", "Opening", "Duct or fitting", 1)
+        obj.addProperty("App::PropertyLinkGlobal", "Source", "Opening", "Duct or fitting", 1)
         # A normal back-link to the host would form a cycle through Subtractions.
         obj.addProperty("App::PropertyLinkHidden", "OpeningHost", "Opening", "Wall or slab", 1)
         obj.addProperty("App::PropertyLength", "Clearance", "Opening", "Free space on each side")
@@ -212,6 +284,17 @@ class HVACOpening:
         obj.Proxy = self
 
     def onDocumentRestored(self, obj):
+        _observe_container_placements()
+        # Older cutters were at the document root and used a local link.
+        # Put them beside the host so BIM reads their shapes in the same frame.
+        if obj.getTypeIdOfProperty("Source") != "App::PropertyLinkGlobal":
+            source = obj.Source
+            obj.removeProperty("Source")
+            obj.addProperty("App::PropertyLinkGlobal", "Source", "Opening", "Duct or fitting", 1)
+            obj.Source = source
+        if obj.OpeningHost is not None and _move_to_host_container(obj, obj.OpeningHost):
+            obj.touch()
+
         # Older files have only the native Part view provider.
         if FreeCAD.GuiUp and obj.ViewObject:
             from ..ui.OpeningViewProvider import ensure_view_provider
@@ -234,7 +317,11 @@ class HVACOpening:
     def execute(self, obj):
         """Sweep the section between the actual trimmed and offset ends of the run."""
         try:
-            obj.Shape, sizes = _cutter(obj.Source, obj.OpeningShape, float(obj.Clearance), obj.IncludeInsulation)
+            cutter, sizes = _cutter(obj.Source, obj.OpeningShape, float(obj.Clearance), obj.IncludeInsulation)
+            # BIM reads its subtraction shapes in the host's container.
+            local = _shape_in_container(obj, cutter)
+            obj.Placement = local.Placement
+            obj.Shape = local
             for name in ("Width", "Height", "Diameter"):
                 setattr(obj, name, sizes.get(name, 0))
         except Exception:
@@ -250,20 +337,47 @@ def _checked_host(host):
     return solid
 
 
+class _NoCrossing(ValueError):
+    pass
+
+
+class _OpeningCut:
+    def __init__(self, source, clearance, shape, include_insulation):
+        self.source = source
+        self.clearance = _default_clearance(source) if clearance is None else clearance
+        self.shape = shape
+        self.include_insulation = include_insulation
+
+    @cached_property
+    def actual(self):
+        return _cutter(self.source, "Automatic", 0, self.include_insulation)[0]
+
+    @cached_property
+    def cutter(self):
+        if self.clearance == 0 and self.shape == "Automatic":
+            return self.actual
+        return _cutter(self.source, self.shape, self.clearance, self.include_insulation)[0]
+
+    def create(self, host, solid, existing, *, bounds=None, discoverable=True):
+        if find_opening(self.source, host):
+            raise ValueError("An opening already exists for this source and host. Edit its properties")
+        if (
+            not discoverable
+            or (bounds is not None and not bounds.intersect(solid.BoundBox))
+            or _volume(penetration(self.actual, solid)) <= _VOLUME_TOLERANCE
+        ):
+            raise _NoCrossing("Source and host do not intersect. Check their placement")
+        cutter = self.cutter
+        _check_adjacent_openings(self.source, host, solid, cutter, existing)
+        return _add_opening(self.source, host, self.clearance, self.shape, self.include_insulation, cutter)
+
+
 def create_opening(source, host, clearance=None, shape="Automatic", include_insulation=True):
     """Create one opening, using the underlying host solid to check the crossing."""
     if not is_source(source) or not is_host(host) or source.Document != host.Document:
         raise ValueError("Select a duct or fitting and a BIM wall or slab in the same document")
-    if find_opening(source, host):
-        raise ValueError("This source already has an opening in this host")
-    solid = _checked_host(host)
-    actual, _ = _cutter(source, "Automatic", 0, include_insulation)
-    if _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
-        raise ValueError("The source does not intersect the wall or slab")
-    clearance = _default_clearance(source) if clearance is None else clearance
-    cutter, _ = _cutter(source, shape, clearance, include_insulation)
-    _check_adjacent_openings(source, host, solid, cutter, source.Document.Objects)
-    return _add_opening(source, host, clearance, shape, include_insulation, cutter)
+    cut = _OpeningCut(source, clearance, shape, include_insulation)
+    return cut.create(host, _checked_host(host), source.Document.Objects)
 
 
 def _adjacent_duct_and_fitting(source, other):
@@ -278,16 +392,33 @@ def _adjacent_duct_and_fitting(source, other):
 
 
 def _check_adjacent_openings(source, host, solid, cutter, objects):
-    """Treat adjacent duct and fitting footprints touching within the host as one penetration."""
+    """Keep complementary cuts at a joint and reject redundant openings."""
+    new_fitting = hvaclib.isDuctComponent(source)
     for other in objects:
         if not is_opening(other) or other.OpeningHost != host or not _adjacent_duct_and_fitting(source, other.Source):
             continue
-        previous = penetration(other.Shape, solid)
-        if _volume(previous) <= _VOLUME_TOLERANCE:
+        previous = penetration(shape_in_world(other, other.Shape), solid)
+        previous_volume = _volume(previous)
+        if previous_volume <= _VOLUME_TOLERANCE:
             continue
         current = penetration(cutter, solid)
-        if _volume(current) > _VOLUME_TOLERANCE and current.distToShape(previous)[0] < 0.01:
-            if hvaclib.isDuctComponent(source):
+        current_volume = _volume(current)
+        if current_volume <= _VOLUME_TOLERANCE:
+            continue
+
+        fitting = source if new_fitting else other.Source
+        if getattr(fitting, "PredefinedType", "") == "FIREDAMPER" and current.distToShape(previous)[0] < 0.01:
+            # The duct could extend a shallow fire-damper recess through the wall.
+            if new_fitting:
+                raise ValueError(f"Remove {other.Label} to preserve the fire-damper recess")
+            raise ValueError(f"The adjacent fire damper defines this penetration ({other.Label})")
+
+        # The two footprints can meet at the joint inside the wall. A shared
+        # face or partial overlap still leaves host material for both cutters.
+        overlap = _volume(penetration(current, previous))
+        covered_volume = min(current_volume, previous_volume) if new_fitting else current_volume
+        if covered_volume - overlap <= max(_VOLUME_TOLERANCE, covered_volume * 1e-8):
+            if new_fitting:
                 raise ValueError(f"Overlaps {other.Label}. Remove that opening to use the fitting envelope")
             raise ValueError(f"The adjacent fitting already defines this penetration ({other.Label})")
 
@@ -297,9 +428,11 @@ def _add_opening(source, host, clearance, shape, include_insulation, cutter):
     doc = source.Document
     cuts = list(host.Subtractions)
     before = _volume(host.Shape)
-    material_to_cut = _volume(penetration(cutter, host.Shape))
+    material_to_cut = _volume(penetration(cutter, shape_in_world(host, host.Shape)))
     obj = doc.addObject("Part::FeaturePython", "HVACOpening")
     try:
+        _observe_container_placements()
+        _move_to_host_container(obj, host)
         HVACOpening(obj, source, host, clearance, shape, include_insulation)
         obj.Label = f"Opening - {source.Label} - {host.Label}"
         host.Subtractions = cuts + [obj]
@@ -329,7 +462,7 @@ def _fitting_bounds(source):
     construction = source.Proxy.getConstruction()
     layer = outer_layer(construction, True)
     if layer and layer.shape is not None and not layer.shape.isNull():
-        return layer.shape.BoundBox
+        return shape_in_world(source, layer.shape).BoundBox
 
     # A fitting with a missing outer layer may still have casing or marker
     # geometry that tells us whether its error is relevant to this host.
@@ -337,10 +470,11 @@ def _fitting_bounds(source):
     for layer in construction.layers():
         if layer.shape is None or layer.shape.isNull():
             continue
+        layer_bounds = shape_in_world(source, layer.shape).BoundBox
         if bounds is None:
-            bounds = layer.shape.BoundBox
+            bounds = layer_bounds
         else:
-            bounds.add(layer.shape.BoundBox)
+            bounds.add(layer_bounds)
     return bounds
 
 
@@ -365,46 +499,29 @@ def create_selected(doc, sources, hosts, _openings):
         except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
             skipped.append(f"{host.Label} — {error}")
 
-    # Try the fittings first so they own penetrations shared with their ducts.
+    # Try fittings first so redundant duct cutters cannot preempt their envelopes.
     existing = [obj for obj in doc.Objects if is_opening(obj)]
     created = 0
     for source in sorted(sources, key=hvaclib.isDuctSegment):
-        candidates = []
         try:
-            # Reject distant fittings using their stored construction layer
-            # before trying to close or offset the envelope.
             fitting = hvaclib.isDuctComponent(source)
             bounds = _fitting_bounds(source) if fitting else None
-            for host, solid in solids:
-                if find_opening(source, host):
-                    skipped.append("An opening already exists for this source and host. Edit its properties")
-                elif bounds is None:
-                    if explicit_sources or not fitting:
-                        candidates.append((host, solid))
-                elif bounds.intersect(solid.BoundBox):
-                    candidates.append((host, solid))
-                elif explicit_pairs:
-                    skipped.append("Source and host do not intersect. Check their placement")
-            if not candidates:
-                continue
-            actual, _ = _cutter(source, "Automatic", 0, True)
+            cut = _OpeningCut(source, None, "Automatic", True)
         except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
             skipped.append(f"{source.Label} — {error}")
             continue
 
-        cutter = None
-        for host, solid in candidates:
+        # Skip unlocated fittings during discovery, but report invalid
+        # geometry for a fitting the user selected directly.
+        discoverable = explicit_sources or not fitting or bounds is not None
+        for host, solid in solids:
             try:
-                if _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
-                    if explicit_pairs:
-                        skipped.append("Source and host do not intersect. Check their placement")
-                    continue
-                if cutter is None:
-                    clearance = _default_clearance(source)
-                    cutter = _cutter(source, "Automatic", clearance, True)[0] if clearance else actual
-                _check_adjacent_openings(source, host, solid, cutter, existing)
-                existing.append(_add_opening(source, host, clearance, "Automatic", True, cutter))
+                opening = cut.create(host, solid, existing, bounds=bounds, discoverable=discoverable)
+                existing.append(opening)
                 created += 1
+            except _NoCrossing as error:
+                if explicit_pairs:
+                    skipped.append(str(error))
             except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
                 skipped.append(f"{source.Label} / {host.Label} — {error}")
     return created, 0, skipped

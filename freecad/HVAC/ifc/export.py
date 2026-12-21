@@ -178,26 +178,6 @@ def export_networks(networks, path, bim_objects=()):
     return report
 
 
-def _export_with_openings(exporter, objects, path, preferences):
-    """Keep BIM's void relationships and refine the mesh of HVAC cutters."""
-    from ..core.Opening import is_opening
-
-    get_representation = exporter.getRepresentation
-
-    def representation(ifc_file, context, obj, *args, **kwargs):
-        if kwargs.get("subtraction") and is_opening(obj):
-            # BIM meshes a scaled shape. Its default deflection is in file
-            # units and can turn a circular clearance into a coarse polygon.
-            kwargs["tessellation"] = 0.25 * preferences.get("SCALE_FACTOR", 0.001)
-        return get_representation(ifc_file, context, obj, *args, **kwargs)
-
-    exporter.getRepresentation = representation
-    try:
-        exporter.export(objects, str(path), preferences=preferences)
-    finally:
-        exporter.getRepresentation = get_representation
-
-
 def _export_networks(networks, path, bim_objects):
     exporter = _exporter()
     networks = list(networks)
@@ -231,11 +211,7 @@ def _export_networks(networks, path, bim_objects):
     try:
         for element_id in exported:
             stand_ins[element_id] = _make_stand_in(doc, collected.objects[element_id], collected.bodies[element_id])
-        objects = [*products, *stand_ins.values()]
-        if products:
-            _export_with_openings(exporter, objects, path, preferences)
-        else:
-            exporter.export(objects, str(path), preferences=preferences)
+        exporter.export([*products, *stand_ins.values()], str(path), preferences=preferences)
         for element_id, stand_in in stand_ins.items():
             guid = dict(stand_in.IfcData).get("IfcUID", "")
             if not guid:

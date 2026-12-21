@@ -183,3 +183,40 @@ def test_distant_fitting_is_filtered_before_building_cutter(monkeypatch, explici
     created, removed, skipped = Opening.create_selected(doc, [source] if explicit_pair else [], [host], [])
     assert (created, removed) == (0, 0)
     assert bool(skipped) == explicit_pair
+
+
+@pytest.mark.parametrize(
+    "fitting_type, overlap, blocked",
+    [("TRANSITION", 0, False), ("TRANSITION", 40, False), ("TRANSITION", 100, True), ("FIREDAMPER", 0, True)],
+)
+def test_adjacent_cuts_require_duplicate_volume_unless_preserving_damper_recess(
+    monkeypatch, fitting_type, overlap, blocked
+):
+    fitting = SimpleNamespace(PredefinedType=fitting_type)
+    duct = object()
+    host, host_solid = object(), object()
+    duct_cut = SimpleNamespace(Volume=100, isNull=lambda: False, distToShape=lambda other: (0,))
+    fitting_cut = SimpleNamespace(Volume=150, isNull=lambda: False)
+    opening = SimpleNamespace(
+        Proxy=HVACOpening.__new__(HVACOpening),
+        OpeningHost=host,
+        Source=fitting,
+        Shape=fitting_cut,
+        Label="Fitting opening",
+    )
+
+    def penetration(first, second):
+        if second is host_solid:
+            return first
+        return SimpleNamespace(Volume=overlap, isNull=lambda: not overlap)
+
+    monkeypatch.setattr(Opening.hvaclib, "isDuctComponent", lambda obj: obj is fitting)
+    monkeypatch.setattr(
+        Opening, "_adjacent_duct_and_fitting", lambda source, other: source is duct and other is fitting
+    )
+    monkeypatch.setattr(Opening, "penetration", penetration)
+    if blocked:
+        with pytest.raises(ValueError, match="already defines|fire damper defines"):
+            Opening._check_adjacent_openings(duct, host, host_solid, duct_cut, [opening])
+    else:
+        Opening._check_adjacent_openings(duct, host, host_solid, duct_cut, [opening])

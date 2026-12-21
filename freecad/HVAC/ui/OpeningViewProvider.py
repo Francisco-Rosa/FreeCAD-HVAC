@@ -28,7 +28,7 @@ import Part
 from pivy import coin
 from PySide import QtCore
 
-from ..core.Opening import HVACOpening, host_solid, is_host, penetration
+from ..core.Opening import HVACOpening, host_solid, is_host, penetration, shape_in_world
 from ..utils import hvaclib
 
 _MODE = "Opening overlay"
@@ -128,10 +128,10 @@ class OpeningViewProvider:
         # The scene uses the opening's local coordinates. Read the host here
         # so moving it never adds a host dependency to the cutter.
         try:
-            shape = penetration(obj.Shape, host_solid(obj.OpeningHost))
+            shape = penetration(shape_in_world(obj, obj.Shape), host_solid(obj.OpeningHost))
             if shape.isNull() or not shape.Solids:
                 return
-            shape.Placement = obj.Placement.inverse().multiply(shape.Placement)
+            shape.Placement = obj.getGlobalPlacement().inverse().multiply(shape.Placement)
             self._draw(shape)
         except (Part.OCCError, ValueError, AttributeError, RuntimeError) as error:
             FreeCAD.Console.PrintWarning(f"{obj.Label}: could not draw opening overlay ({error})\n")

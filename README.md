@@ -75,10 +75,11 @@ object. You can work from a wall or slab with no active HVAC network.
   profile with 25 mm clearance per side. Edit **Opening Shape**, **Clearance** and **Include Insulation** in
   the property editor. A forced circular opening encloses all four corners of a rectangular duct.
 - Fitting openings follow the solid exterior of the outermost applicable construction layer. Separate features
-  such as flanges, actuators and retaining frames are excluded. A partially embedded straight sleeve leaves a
-  recess. A fitting with **Installation Clearance** supplies the initial clearance for new openings.
-  Otherwise the fitting clearance starts at 0 mm. Set it to the installation requirement. If a duct opening
-  already occupies the same penetration, remove it before creating the fitting opening. The Report view identifies
+  such as flanges, actuators and retaining frames are excluded. A fitting with **Installation Clearance** supplies
+  the initial clearance for new openings. Otherwise the fitting clearance starts at 0 mm.
+- When a wall straddles a duct-to-fitting joint, create both openings to cut the portions occupied by each.
+  A fitting opening suppresses a duct opening it already covers. Fire-damper openings also block adjacent duct
+  cuts that would extend the same penetration, preserving a partial-depth recess. The Report view identifies
   fittings whose layers cannot form a solid envelope.
 - The translucent cyan overlay shows the penetration at the host and can be picked in 3D. Use
   **Layer Visibility → Show openings** to show or hide all overlays in the document. The setting

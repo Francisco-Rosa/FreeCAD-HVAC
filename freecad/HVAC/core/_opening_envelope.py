@@ -109,9 +109,14 @@ def fitting_envelope(source, include_insulation):
     if shape is None or shape.isNull() or not shape.Solids or not shape.isValid():
         raise ValueError(f"Construction layer {layer.id} has no valid solid")
     try:
-        ends = tuple(_port_ends(source))
-        solids = [_exterior(solid, ends) for solid in shape.Solids]
-        envelope = solids[0] if len(solids) == 1 else solids[0].fuse(solids[1:]).removeSplitter()
+        # Join touching panels before closing the airway. Separately capping
+        # each panel leaves the assembled casing hollow.
+        solids = shape.Solids
+        if len(solids) > 1:
+            solids = solids[0].fuse(solids[1:]).removeSplitter().Solids
+            if len(solids) != 1:
+                raise ValueError("Layer panels do not form one connected casing")
+        envelope = _exterior(solids[0], tuple(_port_ends(source)))
         if not envelope.isValid() or envelope.Volume < shape.Volume - 1e-6:
             raise ValueError("Envelope does not enclose the construction layer")
         return envelope

@@ -288,10 +288,14 @@ def check_fitting_and_slab_voids(out_dir):
     ):
         failures.append("Fitting clearance or retaining-frame exclusion is wrong")
 
-    # Step 3: check world-space IFC geometry against each source cutter.
-    # Repeat with overlays hidden when invoked in desktop FreeCAD.
+    # Step 3: check each void's position and end planes. BIM's default mesh
+    # can approximate curved sections, so transverse extrema may differ.
     settings = ifcopenshell.geom.settings()
     settings.set(settings.USE_WORLD_COORDS, True)
+    inclined_opening = next(obj for obj in openings if obj.Source == inclined)
+    inclined_axis = inclined.EffectiveEndPoint - inclined.EffectiveStartPoint
+    inclined_axis.normalize()
+    visible_meshes = {}
     for visible in (True, False) if FreeCAD.GuiUp else (None,):
         if visible is not None:
             from freecad.HVAC.ui.OpeningViewProvider import set_overlays_visible
@@ -305,18 +309,29 @@ def check_fitting_and_slab_voids(out_dir):
             failures.append(f"Expected two IFC4 openings and void links with overlays {visible}")
             continue
         by_host = {rel.RelatingBuildingElement.is_a(): rel.RelatedOpeningElement for rel in relations}
-        for opening, host_type in ((hole, "IfcWall"), (next(o for o in openings if o.Source == inclined), "IfcSlab")):
+        for opening, host_type, axis in (
+            (hole, "IfcWall", vector(1, 0, 0)),
+            (inclined_opening, "IfcSlab", inclined_axis),
+        ):
             if host_type not in by_host or not by_host[host_type].Representation:
                 failures.append(f"Missing representation for the {host_type} opening")
                 continue
             mesh = ifcopenshell.geom.create_shape(settings, by_host[host_type])
-            vertices = mesh.geometry.verts
-            expected, _ = opening.Shape.tessellate(0.25)
-            for offset, axis in enumerate("xyz"):
-                extents = (min(vertices[offset::3]), max(vertices[offset::3]))
-                coords = [getattr(p, axis) / 1000 for p in expected]
-                if any(abs(a - b) > 0.002 for a, b in zip(extents, (min(coords), max(coords)))):
-                    failures.append(f"Incorrect {host_type} void extent along {axis} with overlays {visible}")
+            coords = mesh.geometry.verts
+            vertices = set(zip(coords[::3], coords[1::3], coords[2::3]))
+            points = [vector(x * 1000, y * 1000, z * 1000) for x, y, z in vertices]
+            shape = opening.Shape
+            if not points or any(not shape.isInside(point, 0.1, True) for point in points):
+                failures.append(f"{host_type} void mesh is outside its cutter with overlays {visible}")
+                continue
+            projected = [point.dot(axis) for point in points]
+            ends = [vertex.Point.dot(axis) for vertex in shape.Vertexes]
+            if abs(min(projected) - min(ends)) > 0.1 or abs(max(projected) - max(ends)) > 0.1:
+                failures.append(f"{host_type} void does not reach both cutter ends with overlays {visible}")
+            if visible is True:
+                visible_meshes[host_type] = vertices
+            elif visible is False and vertices != visible_meshes.get(host_type):
+                failures.append(f"Overlay visibility changed the {host_type} void mesh")
     # A plenum's collars join through holes in the casing faces. Wall-only
     # discovery must keep those collars and ignore unrelated network objects.
     DuctNetwork.applyTypeSelection([tee], library_id="smacna", type_id="branch_plenum_generic")
@@ -337,6 +352,72 @@ def check_fitting_and_slab_voids(out_dir):
         or short_wall.Shape.Volume >= uncut_volume
     ):
         failures.append(f"Expected one clean plenum opening from wall-only selection ({skipped})")
+    return failures
+
+
+def check_opening_geometry(run):
+    """Check a wall in a placed container and a casing made of separate panels."""
+    from types import SimpleNamespace
+
+    import Arch
+
+    from freecad.HVAC.core._opening_envelope import fitting_envelope
+    from freecad.HVAC.core.Opening import create_selected, host_solid, penetration, shape_in_world
+
+    failures = []
+    doc = run.Document
+    vector = FreeCAD.Vector
+
+    # A translated container must not create an opening at the wall's local position.
+    container = doc.addObject("App::Part", "PlacedWalls")
+    wall = Arch.makeWall(length=8000, width=200, height=4500)
+    wall.Placement.Base.y = 1500
+    container.addObject(wall)
+    container.Placement.Base.y = 6000
+    doc.recompute()
+    created, _, skipped = create_selected(doc, [run], [wall], [])
+    if created or not skipped or wall.Subtractions:
+        failures.append("A translated wall was matched at its local position")
+
+    # Bring the wall to the duct with both a translation and a rotation.
+    container.Placement = FreeCAD.Placement(vector(300, 400, 0), FreeCAD.Rotation(vector(0, 0, 1), 3))
+    doc.recompute()
+    uncut = wall.Shape.Volume
+    created, _, skipped = create_selected(doc, [run], [wall], [])
+    if created != 1 or len(wall.Subtractions) != 1:
+        failures.append(f"Expected one opening in the placed wall ({skipped})")
+    else:
+        hole = wall.Subtractions[0]
+        clip = penetration(shape_in_world(hole, hole.Shape), host_solid(wall))
+        if (
+            hole.getParentGeoFeatureGroup() != container
+            or clip.Volume <= 0
+            or abs(uncut - wall.Shape.Volume - clip.Volume) > 1
+        ):
+            failures.append("The placed wall and its cutter disagree")
+        container.Placement.Base.y = 6000
+        doc.recompute()
+        if abs(wall.Shape.Volume - uncut) > 1:
+            failures.append("The cutter followed the container instead of the duct")
+        other = doc.addObject("App::Part", "OtherWalls")
+        other.addObject(wall)
+        doc.recompute()
+        if hole.getParentGeoFeatureGroup() != other or wall.Shape.Volume >= uncut:
+            failures.append("The cut did not follow the wall to its new container")
+
+    # The four panels of this layer share faces. Closing the joined shell
+    # must fill its airway, which is empty in the input layer.
+    panels = [
+        Part.makeBox(10, 1, 20),
+        Part.makeBox(10, 1, 20, vector(0, 9, 0)),
+        Part.makeBox(1, 8, 20, vector(0, 1, 0)),
+        Part.makeBox(1, 8, 20, vector(9, 1, 0)),
+    ]
+    layer = SimpleNamespace(id="shell", shape=Part.Compound(panels), thickness_mm=1)
+    source = SimpleNamespace(Proxy=SimpleNamespace(getConstruction=lambda: SimpleNamespace(layers=lambda: [layer])))
+    envelope = fitting_envelope(source, True)
+    if abs(envelope.Volume - 2000) > 1e-6 or not envelope.isInside(vector(5, 5, 10), 1e-6, False):
+        failures.append("Four-panel casing was accepted with a hollow envelope")
     return failures
 
 
@@ -481,6 +562,7 @@ def main(argv):
     if any(obj.Name.startswith("HVACIfcExport") for obj in doc.Objects):
         failures.append("temporary IFC bodies left in document")
 
+    failures.extend(check_opening_geometry(run))
     failures.extend(check_fitting_and_slab_voids(out_dir))
 
     summary = {
