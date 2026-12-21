@@ -347,6 +347,16 @@ class HVAC(Gui.Workbench):
                 # Show if there is an active document
                 return is_network_active() and not is_object_selected()
 
+        class HVACOpeningsWatcher:
+            def __init__(self):
+                self.commands = ["HVAC_CreateOpening", "HVAC_RemoveOpening"]
+                self.title = translate("HVAC", "Openings")
+
+            def shouldShow(self):
+                from .ui.Opening import has_opening_selection
+
+                return has_opening_selection()
+
         self.watchers = [
             HVACCreateWatcher(),
             HVACActivateWatcher(),
@@ -355,6 +365,7 @@ class HVAC(Gui.Workbench):
             HVACEditObjectWatcher(),
             HVACModelWatcher(),
             HVACModelWatcherNew(),
+            HVACOpeningsWatcher(),
         ]
         Gui.Control.addTaskWatcher(self.watchers)
 

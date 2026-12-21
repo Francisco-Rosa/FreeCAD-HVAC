@@ -34,6 +34,7 @@ from ..library.library_api import HVACLibraryAPI
 from ..utils import hvaclib
 
 SHAPES = ("Automatic", "Rectangular", "Circular")
+_VOLUME_TOLERANCE = 1e-6
 
 
 def section(source, shape, clearance, include_insulation):
@@ -64,6 +65,38 @@ def section(source, shape, clearance, include_insulation):
         diameter = math.hypot(width, height) if profile == "Rectangular" else max(width, height)
         return result, {"Diameter": diameter}
     return result, {"Width": width, "Height": height}
+
+
+def _cutter(source, shape, clearance, include_insulation):
+    """Sweep the section between the actual trimmed and offset ends of the run."""
+    profile, sizes = section(source, shape, clearance, include_insulation)
+    start = source.EffectiveStartPoint
+    axis = source.EffectiveEndPoint - start
+    if axis.Length < 1e-6:
+        raise ValueError("The duct has no usable length")
+    wire = HVACLibraryAPI.make_profile(profile, sizes, center=start, direction=axis, profile_x_axis=source.ProfileXAxis)
+    return HVACLibraryAPI.extrude(wire, axis, solid=True), sizes
+
+
+def is_source(obj):
+    return hvaclib.isDuctSegment(obj)
+
+
+def selection_groups(objects):
+    """Classify the selected objects once for the menu, sidebar and commands."""
+    sources, hosts, openings = [], [], []
+    for obj in objects:
+        if is_opening(obj):
+            openings.append(obj)
+        elif is_host(obj):
+            hosts.append(obj)
+        elif is_source(obj):
+            sources.append(obj)
+    return sources, hosts, openings
+
+
+def is_opening(obj):
+    return isinstance(getattr(obj, "Proxy", None), HVACOpening)
 
 
 def is_host(obj):
@@ -110,11 +143,13 @@ def penetration(cutter, host_shape):
     return cutter.common(host_shape)
 
 
+def _volume(shape):
+    return 0 if shape.isNull() else shape.Volume
+
+
 def find_opening(source, host):
     """Find an existing opening even when temporarily disabled."""
-    return next(
-        (o for o in source.InList if isinstance(getattr(o, "Proxy", None), HVACOpening) and o.OpeningHost == host), None
-    )
+    return next((o for o in source.InList if is_opening(o) and o.Source == source and o.OpeningHost == host), None)
 
 
 class HVACOpening:
@@ -162,16 +197,7 @@ class HVACOpening:
     def execute(self, obj):
         """Sweep the section between the actual trimmed and offset ends of the run."""
         try:
-            source = obj.Source
-            profile, sizes = section(source, obj.OpeningShape, float(obj.Clearance), obj.IncludeInsulation)
-            start = source.EffectiveStartPoint
-            axis = source.EffectiveEndPoint - start
-            if axis.Length < 1e-6:
-                raise ValueError("The duct has no usable length")
-            wire = HVACLibraryAPI.make_profile(
-                profile, sizes, center=start, direction=axis, profile_x_axis=source.ProfileXAxis
-            )
-            obj.Shape = HVACLibraryAPI.extrude(wire, axis, solid=True)
+            obj.Shape, sizes = _cutter(obj.Source, obj.OpeningShape, float(obj.Clearance), obj.IncludeInsulation)
             for name in ("Width", "Height", "Diameter"):
                 setattr(obj, name, sizes.get(name, 0))
         except Exception:
@@ -180,42 +206,141 @@ class HVACOpening:
             raise
 
 
+def _checked_host(host):
+    solid = host_solid(host)
+    if solid.isNull() or not solid.Solids or not solid.isValid():
+        raise ValueError("Recompute or repair the wall or slab so it has a valid solid")
+    return solid
+
+
 def create_opening(source, host, clearance=25.0, shape="Automatic", include_insulation=True):
-    """Create a cutter. The calling command owns the undo transaction."""
-    if not hvaclib.isDuctSegment(source) or not is_host(host) or source.Document != host.Document:
-        raise ValueError("Select one duct and one BIM wall or slab in the same document")
+    """Create one opening, using the underlying host solid to check the crossing."""
+    if not is_source(source) or not is_host(host) or source.Document != host.Document:
+        raise ValueError("Select a duct and a BIM wall or slab in the same document")
     if find_opening(source, host):
-        raise ValueError("This segment already has an opening in this host")
-    section(source, shape, clearance, include_insulation)
+        raise ValueError("This source already has an opening in this host")
+    actual, _ = _cutter(source, "Automatic", 0, include_insulation)
+    if _volume(penetration(actual, _checked_host(host))) <= _VOLUME_TOLERANCE:
+        raise ValueError("The source does not intersect the wall or slab")
+    return _add_opening(source, host, clearance, shape, include_insulation)
+
+
+def _add_opening(source, host, clearance, shape, include_insulation):
+    """Add a verified crossing to BIM, rolling back this pair if the cut fails."""
+    cutter, _ = _cutter(source, shape, clearance, include_insulation)
     doc = source.Document
+    cuts = list(host.Subtractions)
+    before = _volume(host.Shape)
+    material_to_cut = _volume(penetration(cutter, host.Shape))
     obj = doc.addObject("Part::FeaturePython", "HVACOpening")
     try:
         HVACOpening(obj, source, host, clearance, shape, include_insulation)
         obj.Label = f"Opening - {source.Label} - {host.Label}"
+        host.Subtractions = cuts + [obj]
         doc.recompute()
-        if obj.Shape.isNull() or host.Shape.isNull() or host.Shape.common(obj.Shape).Volume <= 0:
-            raise ValueError("The duct opening must intersect the selected host")
-        before = host.Shape.Volume
-        host.Subtractions = list(host.Subtractions) + [obj]
-        doc.recompute()
-        if not host.isValid() or host.Shape.isNull() or host.Shape.Volume >= before:
-            raise ValueError("BIM could not cut the selected host")
+        if (
+            not obj.isValid()
+            or obj.Shape.isNull()
+            or not host.isValid()
+            or host.Shape.isNull()
+            or before - host.Shape.Volume < material_to_cut - max(material_to_cut * 1e-5, _VOLUME_TOLERANCE)
+        ):
+            raise ValueError("BIM could not cut the selected host. Check the host and cutter solids")
         if obj.ViewObject:
             from ..ui.OpeningViewProvider import ensure_view_provider
 
             ensure_view_provider(obj)
         return obj
     except Exception:
+        if obj in host.Subtractions:
+            host.Subtractions = cuts
         doc.removeObject(obj.Name)
         doc.recompute()
         raise
 
 
+def create_selected(doc, sources, hosts, _openings):
+    """Create each crossing once. The command owns the batch transaction."""
+    doc.recompute()
+    sources = sources or [obj for obj in doc.Objects if is_source(obj)]
+    hosts = hosts or [obj for obj in doc.Objects if is_host(obj)]
+    if not sources or not hosts:
+        return 0, 0, ["Add an HVAC duct and a BIM wall or slab to the document"]
+
+    # Read each underlying host and source solid once for this selection.
+    skipped = []
+    solids = []
+    for host in hosts:
+        try:
+            solids.append((host, _checked_host(host)))
+        except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
+            skipped.append(f"{host.Label} — {error}")
+
+    created = 0
+    for source in sources:
+        try:
+            actual, _ = _cutter(source, "Automatic", 0, True)
+        except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
+            skipped.append(f"{source.Label} — {error}")
+            continue
+        for host, solid in solids:
+            try:
+                if find_opening(source, host):
+                    skipped.append("An opening already exists for this source and host. Edit its properties")
+                elif _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
+                    skipped.append("Source and host do not intersect. Check their placement")
+                else:
+                    _add_opening(source, host, 25.0, "Automatic", True)
+                    created += 1
+            except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
+                skipped.append(f"{source.Label} / {host.Label} — {error}")
+    return created, 0, skipped
+
+
+def matching_openings(doc, sources, hosts, openings):
+    """Use stored links even when the cutter is disabled or no longer crosses."""
+    return [
+        obj
+        for obj in doc.Objects
+        if is_opening(obj)
+        and (
+            obj in openings
+            or (
+                (sources or hosts)
+                and (not sources or obj.Source in sources)
+                and (not hosts or obj.OpeningHost in hosts)
+            )
+        )
+    ]
+
+
+def _unlink_opening(obj):
+    host = obj.OpeningHost
+    if host is not None and obj in host.Subtractions:
+        host.Subtractions = [cut for cut in host.Subtractions if cut != obj]
+    obj.Document.removeObject(obj.Name)
+
+
 def remove_opening(obj):
     """Remove just this subtraction and let BIM regenerate the host."""
-    doc = obj.Document
-    if not isinstance(getattr(obj, "Proxy", None), HVACOpening):
+    if not is_opening(obj):
         raise ValueError("Select an HVAC opening")
-    obj.Enabled = False
-    doc.removeObject(obj.Name)
+    doc = obj.Document
+    _unlink_opening(obj)
     doc.recompute()
+
+
+def remove_selected(doc, sources, hosts, openings):
+    matches = matching_openings(doc, sources, hosts, openings)
+    matched_sources = [opening.Source for opening in matches]
+    matched_hosts = [opening.OpeningHost for opening in matches]
+    skipped = [
+        f"{obj.Label} — No linked openings in this selection"
+        for selected, matched in ((sources, matched_sources), (hosts, matched_hosts))
+        for obj in selected
+        if obj not in matched
+    ]
+    for opening in matches:
+        _unlink_opening(opening)
+    doc.recompute()
+    return 0, len(matches), skipped

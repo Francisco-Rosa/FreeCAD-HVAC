@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from freecad.HVAC.core.Construction import ConstructionLayer
-from freecad.HVAC.core.Opening import HVACOpening, find_opening, host_solid, section
+from freecad.HVAC.core.Opening import HVACOpening, find_opening, host_solid, matching_openings, section
 
 
 def duct(profile):
@@ -83,6 +83,7 @@ def test_enable_keeps_other_subtractions_and_prevents_duplicates():
         Enabled=True,
     )
     source = SimpleNamespace(InList=[other, opening])
+    opening.Source = source
     for _ in range(2):
         opening.Proxy.onChanged(opening, "Enabled")
     assert host.Subtractions == [other, opening]
@@ -118,3 +119,22 @@ def test_uncut_host_uses_bim_geometry_without_changing_live_subtractions():
     assert host.Shape is shape
     assert host.Subtractions == [cut]
     assert not hasattr(host.Proxy, "built")
+
+
+def test_selection_filters_stored_links_and_includes_explicit_openings():
+    a, b = object(), object()
+    wall, slab = object(), object()
+
+    def opening(source, host, enabled=True):
+        return SimpleNamespace(Proxy=HVACOpening.__new__(HVACOpening), Source=source, OpeningHost=host, Enabled=enabled)
+
+    aw = opening(a, wall, False)
+    aslab = opening(a, slab)
+    bw = opening(b, wall)
+    doc = SimpleNamespace(Objects=[aw, aslab, bw, object()])
+    assert matching_openings(doc, [a], [], []) == [aw, aslab]
+    assert matching_openings(doc, [], [wall], []) == [aw, bw]
+    assert matching_openings(doc, [a], [wall], []) == [aw]
+    assert matching_openings(doc, [a], [wall], [bw]) == [aw, bw]
+    assert matching_openings(doc, [], [], [aslab]) == [aslab]
+    assert not matching_openings(doc, [], [], [])
