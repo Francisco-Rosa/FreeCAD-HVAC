@@ -317,6 +317,26 @@ def check_fitting_and_slab_voids(out_dir):
                 coords = [getattr(p, axis) / 1000 for p in expected]
                 if any(abs(a - b) > 0.002 for a, b in zip(extents, (min(coords), max(coords)))):
                     failures.append(f"Incorrect {host_type} void extent along {axis} with overlays {visible}")
+    # A plenum's collars join through holes in the casing faces. Wall-only
+    # discovery must keep those collars and ignore unrelated network objects.
+    DuctNetwork.applyTypeSelection([tee], library_id="smacna", type_id="branch_plenum_generic")
+    net.Proxy._runDeferredSync(force_recompute=True)
+    plenum = tee.Proxy.getPrimaryComponent()
+    plenum.InsulationThickness = 20
+    doc.recompute()
+    short_wall = Arch.makeWall(length=120, width=80, height=800)
+    short_wall.Placement.Base = vector(3000, 3000, 2600)
+    doc.recompute()
+    uncut_volume = short_wall.Shape.Volume
+    created, _, skipped = create_selected(doc, [], [short_wall], [])
+    if (
+        created != 1
+        or skipped
+        or len(short_wall.Subtractions) != 1
+        or short_wall.Subtractions[0].Source != plenum
+        or short_wall.Shape.Volume >= uncut_volume
+    ):
+        failures.append(f"Expected one clean plenum opening from wall-only selection ({skipped})")
     return failures
 
 

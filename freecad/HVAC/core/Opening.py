@@ -33,7 +33,7 @@ import Part
 from ..library.construction import ROLE_THERMAL_INSULATION
 from ..library.library_api import HVACLibraryAPI
 from ..utils import hvaclib
-from ._opening_envelope import fitting_envelope, with_clearance
+from ._opening_envelope import fitting_envelope, outer_layer, with_clearance
 
 SHAPES = ("Automatic", "Rectangular", "Circular")
 _VOLUME_TOLERANCE = 1e-6
@@ -325,11 +325,32 @@ def _add_opening(source, host, clearance, shape, include_insulation, cutter):
         raise
 
 
+def _fitting_bounds(source):
+    construction = source.Proxy.getConstruction()
+    layer = outer_layer(construction, True)
+    if layer and layer.shape is not None and not layer.shape.isNull():
+        return layer.shape.BoundBox
+
+    # A fitting with a missing outer layer may still have casing or marker
+    # geometry that tells us whether its error is relevant to this host.
+    bounds = None
+    for layer in construction.layers():
+        if layer.shape is None or layer.shape.isNull():
+            continue
+        if bounds is None:
+            bounds = layer.shape.BoundBox
+        else:
+            bounds.add(layer.shape.BoundBox)
+    return bounds
+
+
 def create_selected(doc, sources, hosts, _openings):
     """Create each crossing once. The command owns the batch transaction."""
     if not sources and not hosts:
         return 0, 0, ["Select ducts, fittings, walls or slabs to create openings"]
     doc.recompute()
+    explicit_sources = bool(sources)
+    explicit_pairs = explicit_sources and bool(hosts)
     sources = sources or [obj for obj in doc.Objects if is_source(obj)]
     hosts = hosts or [obj for obj in doc.Objects if is_host(obj)]
     if not sources or not hosts:
@@ -348,23 +369,42 @@ def create_selected(doc, sources, hosts, _openings):
     existing = [obj for obj in doc.Objects if is_opening(obj)]
     created = 0
     for source in sorted(sources, key=hvaclib.isDuctSegment):
+        candidates = []
         try:
+            # Reject distant fittings using their stored construction layer
+            # before trying to close or offset the envelope.
+            fitting = hvaclib.isDuctComponent(source)
+            bounds = _fitting_bounds(source) if fitting else None
+            for host, solid in solids:
+                if find_opening(source, host):
+                    skipped.append("An opening already exists for this source and host. Edit its properties")
+                elif bounds is None:
+                    if explicit_sources or not fitting:
+                        candidates.append((host, solid))
+                elif bounds.intersect(solid.BoundBox):
+                    candidates.append((host, solid))
+                elif explicit_pairs:
+                    skipped.append("Source and host do not intersect. Check their placement")
+            if not candidates:
+                continue
             actual, _ = _cutter(source, "Automatic", 0, True)
-            clearance = _default_clearance(source)
-            cutter, _ = _cutter(source, "Automatic", clearance, True) if clearance else (actual, {})
         except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
             skipped.append(f"{source.Label} — {error}")
             continue
-        for host, solid in solids:
+
+        cutter = None
+        for host, solid in candidates:
             try:
-                if find_opening(source, host):
-                    skipped.append("An opening already exists for this source and host. Edit its properties")
-                elif _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
-                    skipped.append("Source and host do not intersect. Check their placement")
-                else:
-                    _check_adjacent_openings(source, host, solid, cutter, existing)
-                    existing.append(_add_opening(source, host, clearance, "Automatic", True, cutter))
-                    created += 1
+                if _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
+                    if explicit_pairs:
+                        skipped.append("Source and host do not intersect. Check their placement")
+                    continue
+                if cutter is None:
+                    clearance = _default_clearance(source)
+                    cutter = _cutter(source, "Automatic", clearance, True)[0] if clearance else actual
+                _check_adjacent_openings(source, host, solid, cutter, existing)
+                existing.append(_add_opening(source, host, clearance, "Automatic", True, cutter))
+                created += 1
             except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
                 skipped.append(f"{source.Label} / {host.Label} — {error}")
     return created, 0, skipped

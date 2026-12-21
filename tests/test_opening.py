@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from freecad.HVAC.core import Opening
 from freecad.HVAC.core._opening_envelope import outer_layer
 from freecad.HVAC.core.Construction import ConstructionLayer
 from freecad.HVAC.core.Opening import HVACOpening, find_opening, host_solid, matching_openings, section
@@ -158,3 +159,27 @@ def test_missing_outer_layer_is_reported_instead_of_using_a_smaller_layer():
         ConstructionLayer("wrap", ["thermal_insulation"], thickness_mm=20),
     ]
     assert outer_layer(SimpleNamespace(layers=lambda: layers), True) is layers[1]
+
+
+@pytest.mark.parametrize("explicit_pair", [False, True])
+@pytest.mark.parametrize("missing_outer_layer", [False, True])
+def test_distant_fitting_is_filtered_before_building_cutter(monkeypatch, explicit_pair, missing_outer_layer):
+    box = SimpleNamespace(intersect=lambda other: False)
+    shape = SimpleNamespace(isNull=lambda: False, BoundBox=box)
+    layers = [ConstructionLayer("casing", ["structural_shell"], shape=shape, thickness_mm=1)]
+    if missing_outer_layer:
+        layers.append(ConstructionLayer("wrap", ["thermal_insulation"], thickness_mm=20))
+    source = SimpleNamespace(
+        InList=[], Proxy=SimpleNamespace(getConstruction=lambda: SimpleNamespace(layers=lambda: layers))
+    )
+    host = object()
+    doc = SimpleNamespace(Objects=[source, host], recompute=lambda: None)
+    monkeypatch.setattr(Opening, "is_source", lambda obj: obj is source)
+    monkeypatch.setattr(Opening.hvaclib, "isDuctSegment", lambda obj: False)
+    monkeypatch.setattr(Opening.hvaclib, "isDuctComponent", lambda obj: obj is source)
+    monkeypatch.setattr(Opening, "_checked_host", lambda obj: SimpleNamespace(BoundBox=object()))
+    monkeypatch.setattr(Opening, "_cutter", lambda *args: pytest.fail("Distant fitting should not build a cutter"))
+
+    created, removed, skipped = Opening.create_selected(doc, [source] if explicit_pair else [], [host], [])
+    assert (created, removed) == (0, 0)
+    assert bool(skipped) == explicit_pair

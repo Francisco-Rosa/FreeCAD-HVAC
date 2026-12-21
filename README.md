@@ -81,7 +81,7 @@ object. You can work from a wall or slab with no active HVAC network.
   already occupies the same penetration, remove it before creating the fitting opening. The Report view identifies
   fittings whose layers cannot form a solid envelope.
 - The translucent cyan overlay shows the penetration at the host and can be picked in 3D. Use
-  **Layer Visibility → Openings → Show openings** to show or hide all overlays in the document. The setting
+  **Layer Visibility → Show openings** to show or hide all overlays in the document. The setting
   survives save and reopen. Use **Enabled** on an individual opening to control its wall or slab cut and IFC void.
 
 **IFC export**

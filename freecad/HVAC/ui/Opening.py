@@ -61,6 +61,8 @@ def _run(title, operation):
         return
 
     summary = _tr("Openings: {} created, {} removed, {} skipped.").format(created, removed, len(skipped))
+    if operation == Opening.create_selected and not created and not skipped:
+        summary += " " + _tr("No HVAC crossings found for the selection.")
     Gui.getMainWindow().statusBar().showMessage(summary, 8000)
     FreeCAD.Console.PrintMessage(summary + "\n")
     for reason, count in Counter(skipped).items():

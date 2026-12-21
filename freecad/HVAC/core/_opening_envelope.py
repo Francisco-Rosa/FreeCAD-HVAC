@@ -23,6 +23,8 @@
 
 """Recover a fitting's solid exterior from its physical construction layer."""
 
+import json
+
 import Part
 
 from ..library.construction import ROLE_THERMAL_INSULATION
@@ -49,28 +51,51 @@ def _solid_shell(shell):
     return solid
 
 
-def _exterior(solid):
-    # Fill the rings at open ends. The exterior now sews into a closed
-    # shell, while the airway's faces no longer connect to those ends.
-    faces = []
-    inner_wires = False
-    for face in solid.OuterShell.Faces:
-        if len(face.Wires) > 1:
-            if not isinstance(face.Surface, Part.Plane):
-                raise ValueError("Cannot close a non-planar hole in the layer")
-            faces.append(Part.Face(face.OuterWire))
-            inner_wires = True
-        else:
-            faces.append(face)
-    if not inner_wires:
-        # Work from the outer shell so a fully enclosed airway is filled too.
-        return _solid_shell(solid.OuterShell)
-    sewn = Part.Compound(faces)
-    sewn.sewShape()
-    closed = [_solid_shell(shell) for shell in sewn.Shells if shell.isClosed()]
-    if len(closed) != 1:
-        raise ValueError("Layer does not have one closed exterior")
-    return closed[0]
+def _port_ends(source):
+    trims = {
+        (entry["edge_key"], entry["segment_end"]): entry["length"]
+        for entry in json.loads(getattr(source, "ConnectionLengthsJson", "") or "[]")
+    }
+    for port in json.loads(getattr(source, "LocalPortsJson", "") or "[]"):
+        key = (port.get("edge_key"), port.get("segment_end"))
+        if key in trims:
+            direction = HVACLibraryAPI.port_direction(port)
+            yield HVACLibraryAPI.port_position(port) + direction * trims[key], direction
+
+
+def _is_port_end(face, ends):
+    if not isinstance(face.Surface, Part.Plane):
+        return False
+    normal = face.normalAt(0, 0)
+    return any(
+        abs(normal.dot(direction)) > 0.999999 and abs((face.CenterOfMass - point).dot(direction)) < 1e-4
+        for point, direction in ends
+    )
+
+
+def _exterior(solid, ends):
+    outer = solid.OuterShell
+    holes = [face for face in outer.Faces if len(face.Wires) > 1]
+    if not holes:
+        # The outer shell already encloses any sealed airway.
+        return _solid_shell(outer)
+
+    # Cap the open ports, leaving holes where collars join the casing.
+    # These joins must remain connected to keep the collars in the envelope.
+    port_caps = [face for face in holes if _is_port_end(face, ends)]
+    for caps in (port_caps, holes):
+        if not caps or any(not isinstance(face.Surface, Part.Plane) for face in caps):
+            continue
+        faces = [Part.Face(face.OuterWire) if any(face.isSame(cap) for cap in caps) else face for face in outer.Faces]
+        sewn = Part.Compound(faces)
+        sewn.sewShape()
+        closed = [shell for shell in sewn.Shells if shell.isClosed()]
+        if len(closed) == 1:
+            envelope = _solid_shell(closed[0])
+            missing = solid.cut(envelope)
+            if missing.isNull() or missing.Volume <= max(1e-6, solid.Volume * 1e-8):
+                return envelope
+    raise ValueError("Layer does not have one closed exterior")
 
 
 def fitting_envelope(source, include_insulation):
@@ -84,7 +109,8 @@ def fitting_envelope(source, include_insulation):
     if shape is None or shape.isNull() or not shape.Solids or not shape.isValid():
         raise ValueError(f"Construction layer {layer.id} has no valid solid")
     try:
-        solids = [_exterior(solid) for solid in shape.Solids]
+        ends = tuple(_port_ends(source))
+        solids = [_exterior(solid, ends) for solid in shape.Solids]
         envelope = solids[0] if len(solids) == 1 else solids[0].fuse(solids[1:]).removeSplitter()
         if not envelope.isValid() or envelope.Volume < shape.Volume - 1e-6:
             raise ValueError("Envelope does not enclose the construction layer")
