@@ -21,8 +21,9 @@
 #                                                                              #
 ################################################################################
 
-"""A solid driven by a straight segment, used as one BIM host's subtraction."""
+"""Parametric HVAC cutters and selection operations for BIM walls and slabs."""
 
+import json
 import math
 from copy import copy
 
@@ -32,6 +33,7 @@ import Part
 from ..library.construction import ROLE_THERMAL_INSULATION
 from ..library.library_api import HVACLibraryAPI
 from ..utils import hvaclib
+from ._opening_envelope import fitting_envelope, with_clearance
 
 SHAPES = ("Automatic", "Rectangular", "Circular")
 _VOLUME_TOLERANCE = 1e-6
@@ -68,7 +70,17 @@ def section(source, shape, clearance, include_insulation):
 
 
 def _cutter(source, shape, clearance, include_insulation):
-    """Sweep the section between the actual trimmed and offset ends of the run."""
+    """Use a fitting envelope or sweep a straight duct's editable section."""
+    if hvaclib.isDuctComponent(source):
+        if shape != "Automatic":
+            raise ValueError("Fitting openings use the fitting's own envelope")
+        if not math.isfinite(clearance) or clearance < 0:
+            raise ValueError("Choose a non-negative fitting clearance")
+        envelope = fitting_envelope(source, include_insulation)
+        axis = _fitting_axis(source) if clearance else None
+        return with_clearance(envelope, clearance, axis), {}
+
+    # Sweep between the actual trimmed and offset ends of the duct.
     profile, sizes = section(source, shape, clearance, include_insulation)
     start = source.EffectiveStartPoint
     axis = source.EffectiveEndPoint - start
@@ -78,8 +90,23 @@ def _cutter(source, shape, clearance, include_insulation):
     return HVACLibraryAPI.extrude(wire, axis, solid=True), sizes
 
 
+def _fitting_axis(source):
+    ports = json.loads(source.LocalPortsJson)
+    if len(ports) == 2:
+        a, b = map(HVACLibraryAPI.port_direction, ports)
+        if a.dot(b) < -0.999999:
+            return b
+    return None
+
+
+def _default_clearance(source):
+    if hvaclib.isDuctComponent(source):
+        return float(getattr(source, "InstallationClearance", 0))
+    return 25.0
+
+
 def is_source(obj):
-    return hvaclib.isDuctSegment(obj)
+    return hvaclib.isDuctSegment(obj) or hvaclib.isDuctComponent(obj)
 
 
 def selection_groups(objects):
@@ -91,7 +118,11 @@ def selection_groups(objects):
         elif is_host(obj):
             hosts.append(obj)
         elif is_source(obj):
-            sources.append(obj)
+            if obj not in sources:
+                sources.append(obj)
+        elif hvaclib.isDuctJunction(obj):
+            # The tree's junction owns the physical fittings shown in 3D.
+            sources.extend(component for component in obj.Proxy.getComponents() if component not in sources)
     return sources, hosts, openings
 
 
@@ -109,6 +140,7 @@ class _UncutHost:
 
     def __init__(self, host):
         self._host = host
+        self.Proxy = copy(host.Proxy)
         self.Shape = None
         self.Subtractions = []
         # BIM also finds hosted windows and other subtractors through incoming links.
@@ -127,7 +159,7 @@ def host_solid(host):
         return host.Shape
 
     snapshot = _UncutHost(host)
-    copy(host.Proxy).execute(snapshot)
+    snapshot.Proxy.execute(snapshot)
     shape = snapshot.Shape
     if shape is None or shape.isNull() or not shape.Solids or not shape.isValid():
         raise ValueError("Could not build the wall or slab before its subtractions")
@@ -153,10 +185,10 @@ def find_opening(source, host):
 
 
 class HVACOpening:
-    """The wall depends on this solid, which in turn depends on the segment."""
+    """The BIM host depends on this solid, which in turn depends on the HVAC source."""
 
     def __init__(self, obj, source, host, clearance, shape, include_insulation):
-        obj.addProperty("App::PropertyLink", "Source", "Opening", "Straight duct", 1)
+        obj.addProperty("App::PropertyLink", "Source", "Opening", "Duct or fitting", 1)
         # A normal back-link to the host would form a cycle through Subtractions.
         obj.addProperty("App::PropertyLinkHidden", "OpeningHost", "Opening", "Wall or slab", 1)
         obj.addProperty("App::PropertyLength", "Clearance", "Opening", "Free space on each side")
@@ -169,8 +201,13 @@ class HVACOpening:
         obj.OpeningHost = host
         obj.Clearance = clearance
         obj.IncludeInsulation = include_insulation
-        obj.OpeningShape = list(SHAPES)
+        fitting = hvaclib.isDuctComponent(source)
+        obj.OpeningShape = ["Automatic"] if fitting else list(SHAPES)
         obj.OpeningShape = shape
+        if fitting:
+            obj.setEditorMode("OpeningShape", 1)
+            for name in ("Width", "Height", "Diameter"):
+                obj.setEditorMode(name, 2)
         obj.Enabled = True
         obj.Proxy = self
 
@@ -213,21 +250,50 @@ def _checked_host(host):
     return solid
 
 
-def create_opening(source, host, clearance=25.0, shape="Automatic", include_insulation=True):
+def create_opening(source, host, clearance=None, shape="Automatic", include_insulation=True):
     """Create one opening, using the underlying host solid to check the crossing."""
     if not is_source(source) or not is_host(host) or source.Document != host.Document:
-        raise ValueError("Select a duct and a BIM wall or slab in the same document")
+        raise ValueError("Select a duct or fitting and a BIM wall or slab in the same document")
     if find_opening(source, host):
         raise ValueError("This source already has an opening in this host")
+    solid = _checked_host(host)
     actual, _ = _cutter(source, "Automatic", 0, include_insulation)
-    if _volume(penetration(actual, _checked_host(host))) <= _VOLUME_TOLERANCE:
+    if _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
         raise ValueError("The source does not intersect the wall or slab")
-    return _add_opening(source, host, clearance, shape, include_insulation)
-
-
-def _add_opening(source, host, clearance, shape, include_insulation):
-    """Add a verified crossing to BIM, rolling back this pair if the cut fails."""
+    clearance = _default_clearance(source) if clearance is None else clearance
     cutter, _ = _cutter(source, shape, clearance, include_insulation)
+    _check_adjacent_openings(source, host, solid, cutter, source.Document.Objects)
+    return _add_opening(source, host, clearance, shape, include_insulation, cutter)
+
+
+def _adjacent_duct_and_fitting(source, other):
+    if hvaclib.isDuctComponent(source):
+        source, other = other, source
+    if not hvaclib.isDuctSegment(source) or not hvaclib.isDuctComponent(other):
+        return False
+    if source.OwnerNetworkName != other.OwnerNetworkName:
+        return False
+    ports = json.loads(other.LocalPortsJson)
+    return any(port.get("edge_key") == source.SegmentKey for port in ports)
+
+
+def _check_adjacent_openings(source, host, solid, cutter, objects):
+    """Treat adjacent duct and fitting footprints touching within the host as one penetration."""
+    for other in objects:
+        if not is_opening(other) or other.OpeningHost != host or not _adjacent_duct_and_fitting(source, other.Source):
+            continue
+        previous = penetration(other.Shape, solid)
+        if _volume(previous) <= _VOLUME_TOLERANCE:
+            continue
+        current = penetration(cutter, solid)
+        if _volume(current) > _VOLUME_TOLERANCE and current.distToShape(previous)[0] < 0.01:
+            if hvaclib.isDuctComponent(source):
+                raise ValueError(f"Overlaps {other.Label}. Remove that opening to use the fitting envelope")
+            raise ValueError(f"The adjacent fitting already defines this penetration ({other.Label})")
+
+
+def _add_opening(source, host, clearance, shape, include_insulation, cutter):
+    """Add a verified crossing to BIM, rolling back this pair if the cut fails."""
     doc = source.Document
     cuts = list(host.Subtractions)
     before = _volume(host.Shape)
@@ -261,6 +327,8 @@ def _add_opening(source, host, clearance, shape, include_insulation):
 
 def create_selected(doc, sources, hosts, _openings):
     """Create each crossing once. The command owns the batch transaction."""
+    if not sources and not hosts:
+        return 0, 0, ["Select ducts, fittings, walls or slabs to create openings"]
     doc.recompute()
     sources = sources or [obj for obj in doc.Objects if is_source(obj)]
     hosts = hosts or [obj for obj in doc.Objects if is_host(obj)]
@@ -276,10 +344,14 @@ def create_selected(doc, sources, hosts, _openings):
         except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
             skipped.append(f"{host.Label} — {error}")
 
+    # Try the fittings first so they own penetrations shared with their ducts.
+    existing = [obj for obj in doc.Objects if is_opening(obj)]
     created = 0
-    for source in sources:
+    for source in sorted(sources, key=hvaclib.isDuctSegment):
         try:
             actual, _ = _cutter(source, "Automatic", 0, True)
+            clearance = _default_clearance(source)
+            cutter, _ = _cutter(source, "Automatic", clearance, True) if clearance else (actual, {})
         except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
             skipped.append(f"{source.Label} — {error}")
             continue
@@ -290,7 +362,8 @@ def create_selected(doc, sources, hosts, _openings):
                 elif _volume(penetration(actual, solid)) <= _VOLUME_TOLERANCE:
                     skipped.append("Source and host do not intersect. Check their placement")
                 else:
-                    _add_opening(source, host, 25.0, "Automatic", True)
+                    _check_adjacent_openings(source, host, solid, cutter, existing)
+                    existing.append(_add_opening(source, host, clearance, "Automatic", True, cutter))
                     created += 1
             except (ValueError, AttributeError, RuntimeError, Part.OCCError) as error:
                 skipped.append(f"{source.Label} / {host.Label} — {error}")

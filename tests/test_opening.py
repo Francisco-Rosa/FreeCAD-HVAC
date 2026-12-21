@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from freecad.HVAC.core._opening_envelope import outer_layer
 from freecad.HVAC.core.Construction import ConstructionLayer
 from freecad.HVAC.core.Opening import HVACOpening, find_opening, host_solid, matching_openings, section
 
@@ -138,3 +139,22 @@ def test_selection_filters_stored_links_and_includes_explicit_openings():
     assert matching_openings(doc, [a], [wall], [bw]) == [aw, bw]
     assert matching_openings(doc, [], [], [aslab]) == [aslab]
     assert not matching_openings(doc, [], [], [])
+
+
+def test_fitting_layer_selection_uses_declared_order_and_insulation_setting():
+    layers = [
+        ConstructionLayer("casing", ["structural_shell"], shape=object(), thickness_mm=1),
+        ConstructionLayer("wrap", ["thermal_insulation"], shape=object(), thickness_mm=20),
+        ConstructionLayer("optional_skin", ["structural_shell"], thickness_mm=0),
+    ]
+    construction = SimpleNamespace(layers=lambda: layers)
+    assert outer_layer(construction, True) is layers[1]
+    assert outer_layer(construction, False) is layers[0]
+
+
+def test_missing_outer_layer_is_reported_instead_of_using_a_smaller_layer():
+    layers = [
+        ConstructionLayer("casing", ["structural_shell"], shape=object(), thickness_mm=1),
+        ConstructionLayer("wrap", ["thermal_insulation"], thickness_mm=20),
+    ]
+    assert outer_layer(SimpleNamespace(layers=lambda: layers), True) is layers[1]

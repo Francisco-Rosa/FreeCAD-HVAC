@@ -24,7 +24,7 @@ made with an earlier version may need to be rebuilt (see [`CHANGELOG.md`](CHANGE
    in the list. When attaching, set **Rotation about duct axis** to turn the unit around the connected port.
 6. Set the design flow at each terminal, then run **Calculate Airflow** and **Size Ducts**. Results show in the 3D
    view and in tables you can export to a spreadsheet.
-7. Select a straight duct and a BIM wall or slab, then choose **Create Opening**.
+7. Select ducts, fittings, walls or slabs, then choose **Create Openings** in the HVAC sidebar.
 8. **Export IFC** writes the networks and optional BIM objects to an IFC4 file. Set a network's `Level` to a BIM
    building storey to place its ducts on that storey.
 
@@ -61,16 +61,28 @@ both ends of a segment, choose different points so the duct remains connected to
 
 **Wall and slab openings**
 
-Select one straight segment and one intersecting BIM wall or slab in either order. **Create Opening** adds a
-hidden solid to the host's `Subtractions`. Each crossing has its own settings. The opening follows the duct's
-trimmed ends, offset and profile orientation, including for inclined runs.
+Select ducts, fittings, BIM walls or slabs and use **Create Openings** or **Remove Openings** in the HVAC
+sidebar, menu or toolbar. The sidebar shows the **Openings** group whenever the selection includes an eligible
+object. You can work from a wall or slab with no active HVAC network.
 
-- **Automatic** follows the circular, rectangular or oval profile. A forced circular opening encloses all four
-  corners of a rectangular duct.
-- Clearance defaults to 25 mm on each side. The calculation includes the liner, sheet metal and, by default,
-  thermal insulation. Hiding a layer in the view has no effect on the cut.
-- Select the opening in the tree to edit its properties. Switch off `Enabled` to restore the host temporarily.
-  **Remove Opening** accepts either the opening itself or the duct and host pair.
+- A source-only selection checks the selected ducts and fittings against the document's hosts. A host-only
+  selection checks the selected walls and slabs against the document's ducts and fittings. A mixed selection
+  limits the operation to the selected sources and hosts.
+- Each command runs in one undo step and reports created, removed and skipped counts in the Report view.
+  Repeating creation preserves existing openings and their settings. Remove Openings also accepts openings
+  directly and uses their saved links, including when the duct has moved or the opening is disabled.
+- Straight duct openings follow the trimmed, offset duct, including inclined runs. The default is the duct's
+  profile with 25 mm clearance per side. Edit **Opening Shape**, **Clearance** and **Include Insulation** in
+  the property editor. A forced circular opening encloses all four corners of a rectangular duct.
+- Fitting openings follow the solid exterior of the outermost applicable construction layer. Separate features
+  such as flanges, actuators and retaining frames are excluded. A partially embedded straight sleeve leaves a
+  recess. A fitting with **Installation Clearance** supplies the initial clearance for new openings.
+  Otherwise the fitting clearance starts at 0 mm. Set it to the installation requirement. If a duct opening
+  already occupies the same penetration, remove it before creating the fitting opening. The Report view identifies
+  fittings whose layers cannot form a solid envelope.
+- The translucent cyan overlay shows the penetration at the host and can be picked in 3D. Use
+  **Layer Visibility → Openings → Show openings** to show or hide all overlays in the document. The setting
+  survives save and reopen. Use **Enabled** on an individual opening to control its wall or slab cut and IFC void.
 
 **IFC export**
 
@@ -78,7 +90,7 @@ When BIM objects are available, **Export IFC** offers three scopes.
 
 - **Networks only** exports selected networks, or all networks if none are selected.
 - **Networks and selected BIM objects** includes the selected walls, slabs or building groups alongside those
-  networks. Select the host to include a duct opening.
+  networks. Select the host to include its enabled openings.
 - **All networks and building** includes every network and the document's BIM objects with IFC types.
 
 The command uses FreeCAD's BIM exporter for building geometry and adds the network relationships to the same
