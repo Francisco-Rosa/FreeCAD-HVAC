@@ -170,7 +170,15 @@ def enrich(path, plan, guids, coverings=None, levels=None, labels=None, salt="")
 
     Returns a list of warnings.
     """
-    w = _Writer(ifcopenshell.open(path), salt)
+    model = ifcopenshell.open(path)
+    warnings = enrich_model(model, plan, guids, coverings, levels, labels, salt)
+    model.write(path)
+    return warnings
+
+
+def enrich_model(model, plan, guids, coverings=None, levels=None, labels=None, salt=""):
+    """Add the network relationships to an open BIM export. The caller owns the file."""
+    w = _Writer(model, salt)
     f = w.f
     coverings = coverings or {}
     levels = levels or {}
@@ -309,7 +317,6 @@ def enrich(path, plan, guids, coverings=None, levels=None, labels=None, salt="")
         if element is not None:
             _style_body(w, element, body)
 
-    f.write(path)
     return w.warnings
 
 

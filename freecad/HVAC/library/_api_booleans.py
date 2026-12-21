@@ -316,4 +316,4 @@ class _BooleansMixin:
     @classmethod
     def compound(cls, shapes):
         """Create a compound from nested non-null shape sequences."""
-        return Part.makeCompound(cls._flatten_shapes(shapes))
+        return Part.Compound(cls._flatten_shapes(shapes))

@@ -174,7 +174,7 @@ def refresh_display_shape(obj, force=False):
     if force or _display_keys.get(key) != signature or _face_count(current) != sum(sig[2] for sig in signature):
         # Only the display changed: don't leave the object marked for a (costly) geometry rebuild.
         was_touched = "Touched" in list(getattr(obj, "State", []) or [])
-        obj.Shape = Part.makeCompound([shape for _kind, _id, shape in parts])
+        obj.Shape = Part.Compound([shape for _kind, _id, shape in parts])
         if not was_touched and hasattr(obj, "purgeTouched"):
             obj.purgeTouched()
         _display_keys[key] = signature
