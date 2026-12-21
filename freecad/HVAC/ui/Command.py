@@ -96,6 +96,7 @@ def createDraftLineInteractive(net, linetype="Line"):
         Gui.runCommand("Draft_Line")
     elif linetype == "BSpline":
         Gui.runCommand("Draft_BSpline")
+    obs.start_creation(getattr(FreeCAD, "activeDraftCommand", None))
 
 
 # =================================================
